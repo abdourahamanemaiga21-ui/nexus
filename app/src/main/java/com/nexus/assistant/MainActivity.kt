@@ -19,7 +19,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nexus.assistant.ai.AIManager
+import com.nexus.assistant.ai.GeminiProvider
+import com.nexus.assistant.ai.GroqProvider
+import com.nexus.assistant.ai.SecureApiKeyStore
+import com.nexus.assistant.ai.XAIProvider
+import com.nexus.assistant.core.NexusBrain
 import com.nexus.assistant.core.NexusMessage
 import com.nexus.assistant.core.NexusState
 import com.nexus.assistant.ui.ChatViewModel
@@ -33,7 +41,25 @@ val NexusText = Color(0xFFEDEBF5)
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: ChatViewModel by viewModels()
+    /**
+     * Câblage Phase E : NexusBrain délègue les demandes conversationnelles à
+     * AIManager (Gemini primaire ; Groq/xAI déclarés mais indisponibles). La
+     * clé vient du stockage chiffré (Keystore) ou du fichier local non
+     * versionné — jamais du code, de Git ou des logs.
+     */
+    private val viewModel: ChatViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val keyStore = SecureApiKeyStore.create(applicationContext)
+                val ai = AIManager(
+                    primary = GeminiProvider(keyProvider = keyStore),
+                    fallbacks = listOf(GroqProvider(), XAIProvider()),
+                )
+                return ChatViewModel(NexusBrain(ai = ai)) as T
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +158,7 @@ fun NexusCore(state: NexusState) {
         NexusState.THINKING -> "THINKING"
         NexusState.SPEAKING -> "SPEAKING"
         NexusState.EXECUTING -> "EXECUTING"
+        NexusState.ERROR -> "ERROR"
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(

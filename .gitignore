@@ -11,3 +11,6 @@
 *.apk
 !gradle/wrapper/gradle-wrapper.jar
 .kotlin/
+
+# Clés IA locales (Phase E) : JAMAIS versionnées.
+ai-secrets.properties

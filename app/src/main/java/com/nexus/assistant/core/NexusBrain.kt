@@ -1,10 +1,14 @@
 package com.nexus.assistant.core
 
+import com.nexus.assistant.ai.AIOrchestrator
+import com.nexus.assistant.ai.AiResult
+import com.nexus.assistant.ai.ContextBridge
 import com.nexus.assistant.core.tools.AppManager
 import com.nexus.assistant.core.tools.CommunicationManager
 import com.nexus.assistant.core.tools.DeviceManager
 import com.nexus.assistant.core.tools.ReminderManager
 import com.nexus.assistant.core.tools.WebManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -12,14 +16,19 @@ import kotlinx.coroutines.withContext
  * Cerveau local de Nexus : reçoit une entrée + un contexte, détermine
  * l'intention, prépare l'action et produit une [NexusResponse] structurée.
  *
- * Indépendant de tout fournisseur IA : la Phase E branchera Gemini en amont
- * (génération du texte de CHAT), sans modifier ce contrat.
+ * Le cerveau reste indépendant des fournisseurs : quand l'intention est
+ * conversationnelle (ou inconnue), il délègue la génération du texte à
+ * [AIManager] (Gemini, avec fallbacks), via la passerelle [ContextBridge].
+ * Gemini ne déclenche JAMAIS d'action Android : seul le registre d'outils
+ * exécute, après confirmation si l'action est sensible.
  *
  * Les outils indisponibles ne sont jamais exécutés : la réponse signale
  * l'indisponibilité au lieu de prétendre qu'une action a été faite.
  */
 class NexusBrain(
     private val analyzer: IntentAnalyzer = IntentAnalyzer(),
+    /** Couche IA optionnelle : null = mode local pur (comportement Phase D). */
+    private val ai: AIOrchestrator? = null,
     private val registry: ToolRegistry = ToolRegistry(
         listOf(
             AppManager(),
@@ -57,11 +66,13 @@ class NexusBrain(
         }
     }
 
-    private fun buildResponse(
+    private suspend fun buildResponse(
         analysis: IntentAnalyzer.Analysis,
         context: NexusContext,
     ): NexusResponse {
+        // Demande hors des intentions locales : l'IA est la meilleure réponse.
         if (analysis.intent == NexusIntent.UNKNOWN) {
+            ai?.let { return awaitAiReply(it, analysis, context) }
             return NexusResponse(
                 text = "Je n'ai pas compris cette demande. Reformule, ou pose-moi une question.",
                 intent = NexusIntent.UNKNOWN,
@@ -88,8 +99,9 @@ class NexusBrain(
             )
         }
 
-        // Intention purement conversationnelle : pas d'outil.
+        // Intention purement conversationnelle : pas d'outil, réponse IA.
         if (analysis.intent == NexusIntent.CHAT) {
+            ai?.let { return awaitAiReply(it, analysis, context) }
             return NexusResponse(
                 text = chatReply(context),
                 intent = NexusIntent.CHAT,
@@ -126,6 +138,41 @@ class NexusBrain(
         )
     }
 
+    /**
+     * Délègue la génération du texte à la couche IA (Gemini + fallbacks).
+     * Aucune action Android ici : la réponse reste purement conversationnelle.
+     * En cas d'échec IA, le message utilisateur est propre (jamais de détail
+     * technique ni de clé) et l'erreur typée est conservée pour le diagnostic.
+     */
+    private suspend fun awaitAiReply(
+        manager: AIOrchestrator,
+        analysis: IntentAnalyzer.Analysis,
+        context: NexusContext,
+    ): NexusResponse = try {
+        when (val result = manager.complete(ContextBridge.toAIRequest(context))) {
+            is AiResult.Success -> NexusResponse(
+                text = result.reply.text,
+                intent = NexusIntent.CHAT,
+                state = NexusState.SPEAKING,
+            )
+            is AiResult.Failure -> NexusResponse(
+                text = result.error.userMessage,
+                intent = NexusIntent.CHAT,
+                state = NexusState.IDLE,
+                error = "ia:${result.error.name}",
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        NexusResponse(
+            text = "Erreur IA inconnue. Réessaie.",
+            intent = NexusIntent.CHAT,
+            state = NexusState.IDLE,
+            error = "ia:UNKNOWN",
+        )
+    }
+
     private fun confirmationText(analysis: IntentAnalyzer.Analysis): String = when (analysis.intent) {
         NexusIntent.CALL -> {
             val contact = analysis.parameters["contact"]?.takeIf { it.isNotBlank() } ?: "ce contact"
@@ -138,6 +185,10 @@ class NexusBrain(
         else -> "Cette action est sensible. Confirme pour continuer."
     }
 
+    /**
+     * Réponses locales de repli : utilisées seulement sans couche IA
+     * (ai = null). Avec IA configurée, CHAT passe toujours par le manager.
+     */
     private fun chatReply(context: NexusContext): String {
         val userMessage = context.userInput.trim()
         val greeting = listOf("bonjour", "salut", "hello", "coucou", "bonsoir", "hey")
@@ -147,14 +198,14 @@ class NexusBrain(
 
         return when {
             asksIdentity ->
-                "Je suis Nexus, ton assistant personnel. Pour l'instant je fonctionne en local : " +
-                    "je reconnais tes intentions et je prépare les actions. Mon IA complète (Gemini) arrive à la phase suivante."
+                "Je suis Nexus, ton assistant personnel. Je fonctionne ici en mode local : " +
+                    "je reconnais tes intentions et je prépare les actions."
             greeting ->
                 "Bonjour ! Je suis Nexus. Je comprends tes demandes locales : ouvrir une app, un rappel, " +
                     "la météo... Pose-moi quelque chose."
             else ->
-                "J'ai bien reçu ton message. L'analyse IA complète arrive à la phase suivante : " +
-                    "pour l'instant je gère les intentions locales (apps, rappels, météo, appels...)."
+                "J'ai bien reçu ton message. Je fonctionne en mode local : configure ta clé Gemini " +
+                    "pour activer les réponses IA complètes."
         }
     }
 

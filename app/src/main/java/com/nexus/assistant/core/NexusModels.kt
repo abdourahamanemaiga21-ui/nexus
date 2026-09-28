@@ -1,7 +1,10 @@
 package com.nexus.assistant.core
 
-/** Les cinq états visibles de Nexus, partagés entre l'UI et le cerveau. */
-enum class NexusState { IDLE, LISTENING, THINKING, SPEAKING, EXECUTING }
+/**
+ * Les états visibles de Nexus, partagés entre l'UI et le cerveau.
+ * ERROR couvre tout échec (IA, outils, interne) à afficher tel quel.
+ */
+enum class NexusState { IDLE, LISTENING, THINKING, SPEAKING, EXECUTING, ERROR }
 
 /** Un message de conversation. */
 data class NexusMessage(

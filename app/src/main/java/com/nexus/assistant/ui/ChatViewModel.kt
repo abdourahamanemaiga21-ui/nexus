@@ -16,6 +16,11 @@ import kotlinx.coroutines.launch
 /**
  * Écran de conversation : toute la logique passe par [NexusBrain].
  * Aucune chaîne de réponse n'est fabriquée ici.
+ *
+ * Cycle d'états : IDLE → THINKING (analyse + appel IA) → SPEAKING/EXECUTING
+ * → IDLE, avec ERROR en cas d'échec. Les réponses IA arrivant en texte
+ * (pas encore de synthèse vocale), SPEAKING est immédiatement ramené à IDLE
+ * après affichage.
  */
 class ChatViewModel(
     private val brain: NexusBrain = NexusBrain(),
@@ -25,7 +30,7 @@ class ChatViewModel(
         val messages: List<NexusMessage> = listOf(
             NexusMessage(
                 fromUser = false,
-                text = "Nexus en ligne. Écris-moi : je reconnais maintenant tes intentions.",
+                text = "Nexus en ligne. Écris-moi : je gère tes demandes locales et tes questions.",
             ),
         ),
         val nexusState: NexusState = NexusState.IDLE,
@@ -44,15 +49,17 @@ class ChatViewModel(
         val input = rawInput.trim()
         if (input.isEmpty() || !_ui.value.inputEnabled) return
 
+        // Historique SANS le message courant : l'entrée part dans userInput,
+        // le reste part dans history (évite le doublon côté IA).
+        val context = NexusContext(
+            userInput = input,
+            history = history.toList(),
+            currentState = NexusState.THINKING,
+        )
         addUserMessage(input)
         _ui.update { it.copy(nexusState = NexusState.THINKING, inputEnabled = false, pendingConfirmation = null) }
 
         viewModelScope.launch {
-            val context = NexusContext(
-                userInput = input,
-                history = history.toList(),
-                currentState = NexusState.THINKING,
-            )
             val response = runCatching { brain.process(input, context) }
                 .onFailure { failure -> emitError(failure) }
                 .getOrNull() ?: return@launch
@@ -81,9 +88,10 @@ class ChatViewModel(
 
     private fun emitResponse(response: NexusResponse) {
         addNexusMessage(response.text)
+        val shownState = if (response.state == NexusState.SPEAKING) NexusState.IDLE else response.state
         _ui.update {
             it.copy(
-                nexusState = response.state,
+                nexusState = shownState,
                 inputEnabled = true,
                 pendingConfirmation = if (response.requiresConfirmation) response else null,
             )
@@ -92,7 +100,7 @@ class ChatViewModel(
 
     private fun emitError(failure: Throwable) {
         addNexusMessage("Erreur interne : ${failure.message ?: "inconnue"}")
-        _ui.update { it.copy(nexusState = NexusState.IDLE, inputEnabled = true, error = failure.message) }
+        _ui.update { it.copy(nexusState = NexusState.ERROR, inputEnabled = true, error = failure.message) }
     }
 
     private fun addUserMessage(text: String) {
