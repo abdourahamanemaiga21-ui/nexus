@@ -1,90 +1,52 @@
-# Nexus — Phase A/B : installation et première compilation sur le Redmi
+# Nexus — build et installation (mise à jour Phase B′)
 
-## 1. Préparer Termux
+## Ce qui a changé (Phase B′)
 
-Dans Termux :
+- Wrapper Gradle inclus (`./gradlew`, Gradle 8.9) — plus besoin d'installer Gradle
+- AGP 8.7.3 / Kotlin 2.0.21 / compileSdk 35 / targetSdk 35
+- Icônes launcher générées (`mipmap-*` : cercle violet néon sur fond noir)
+- `.gitignore` ajouté (`local.properties`, `build/`, APK…)
+- Build local vérifié : `./gradlew assembleDebug` produit `app/build/outputs/apk/debug/app-debug.apk`
 
-```
-pkg update && pkg upgrade -y
-pkg install -y git openjdk-17 wget unzip
-```
+## Prérequis
 
-Vérifie Java :
-```
-java -version
-```
-Doit afficher une version 17.
+- JDK 17 (`pkg install openjdk-17`)
+- SDK Android avec `platforms;android-35` + `build-tools;35.0.0`, licences acceptées
+- `local.properties` à la racine du projet (non commité) :
+  ```
+  sdk.dir=/chemin/vers/android-sdk
+  ```
+- Sur machine aarch64 (Termux/Termux-proot) : l'aapt2 fourni par AGP est x86_64.
+  Ajouter dans `~/.gradle/gradle.properties` (hors projet) :
+  ```
+  android.aapt2FromMavenOverride=/chemin/vers/android-sdk/build-tools/35.0.0/aapt2
+  ```
+  (le aapt2 du SDK 35 fonctionne ici via qemu-x86_64-static)
 
-## 2. Récupérer le SDK Android (ligne de commande uniquement)
-
-```
-pkg install -y android-tools
-mkdir -p ~/android-sdk/cmdline-tools
-cd ~/android-sdk/cmdline-tools
-wget https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-unzip commandlinetools-linux-11076708_latest.zip
-mv cmdline-tools latest
-```
-
-Ajoute au `~/.bashrc` :
-```
-export ANDROID_HOME=$HOME/android-sdk
-export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
-```
-Puis :
-```
-source ~/.bashrc
-```
-
-Installe les paquets nécessaires :
-```
-sdkmanager --licenses
-sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-```
-
-## 3. Récupérer le projet Nexus
-
-Crée un dépôt Git (GitHub) et pousse ce dossier `nexus/` dedans, ou copie-le directement dans Termux via `termux-setup-storage` puis `cp -r`.
+## Compiler
 
 ```
-cd ~
-git clone <URL_DE_TON_DEPOT> nexus
-cd nexus
+./gradlew assembleDebug --no-daemon
 ```
 
-## 4. Ajouter le Gradle Wrapper
+APK produit : `app/build/outputs/apk/debug/app-debug.apk`
 
-Ce squelette ne contient pas encore `gradlew` (le wrapper). Dans le dossier `nexus/`, lance :
-```
-gradle wrapper --gradle-version 8.7
-```
-(si `gradle` n'est pas installé : `pkg install gradle`)
-
-## 5. Première compilation
-
-```
-./gradlew assembleDebug
-```
-
-Si ça compile sans erreur, l'APK se trouve dans :
-```
-app/build/outputs/apk/debug/app-debug.apk
-```
-
-## 6. Installer sur le Redmi
+## Installer sur le téléphone
 
 ```
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
-(nécessite le débogage USB activé, ou `pkg install termux-api` + installation locale du fichier APK directement depuis le gestionnaire de fichiers si pas d'ADB)
 
-## Ce que contient ce premier squelette
+ou copier l'APK dans la mémoire du téléphone et l'ouvrir depuis le gestionnaire de fichiers.
 
-- Projet Android Kotlin + Jetpack Compose, package `com.nexus.assistant`
-- Écran unique avec le "Nexus Core" (cercle violet), les 5 états (IDLE/LISTENING/THINKING/SPEAKING/EXECUTING), une zone de conversation, et un champ de saisie texte
-- Réponse simulée pour l'instant (pas encore branché à Gemini/Groq/xAI — c'est la Phase D/E suivante)
-- Permissions déclarées dans le manifeste : internet, micro, démarrage auto, affichage par-dessus, foreground service (pas encore toutes utilisées, elles seront activées phase par phase)
+## GitHub Actions
 
-## Prochaine étape (Phase D/E)
+Le workflow `.github/workflows/build.yml` compile l'APK à chaque push sur `main`
+et le publie en artefact téléchargeable (`nexus-debug-apk`). Le wrapper est
+utilisé directement — aucune config supplémentaire requise sur le runner.
 
-Brancher `NexusBrain` + `AI Manager` (Gemini en premier fournisseur) pour remplacer la réponse simulée par une vraie réponse IA.
+## État actuel (honnête)
+
+- ✅ Compilé localement, APK vérifié (package `com.nexus.assistant`, MainActivity launchable)
+- ✅ UI : Nexus Core + 5 états + conversation + saisie texte
+- ⚠️ Réponse du chat **simulée** — la Phase D (NexusBrain) et la Phase E (IA réelle) viennent ensuite
