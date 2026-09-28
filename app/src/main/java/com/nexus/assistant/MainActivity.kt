@@ -3,10 +3,12 @@ package com.nexus.assistant
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -17,11 +19,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-// Les 5 états visibles de Nexus (section 20 du plan)
-enum class NexusState { IDLE, LISTENING, THINKING, SPEAKING, EXECUTING }
-
-data class ChatMessage(val fromUser: Boolean, val text: String)
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nexus.assistant.core.NexusMessage
+import com.nexus.assistant.core.NexusState
+import com.nexus.assistant.ui.ChatViewModel
 
 // Palette : noir profond + violet néon
 val NexusBackground = Color(0xFF0A0A0F)
@@ -31,6 +32,9 @@ val NexusPurpleDim = Color(0xFF6B2FB3)
 val NexusText = Color(0xFFEDEBF5)
 
 class MainActivity : ComponentActivity() {
+
+    private val viewModel: ChatViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -38,23 +42,24 @@ class MainActivity : ComponentActivity() {
                 colorScheme = darkColorScheme(
                     background = NexusBackground,
                     surface = NexusSurface,
-                    primary = NexusPurple
+                    primary = NexusPurple,
                 )
             ) {
-                NexusScreen()
+                NexusScreen(viewModel)
             }
         }
     }
 }
 
 @Composable
-fun NexusScreen() {
-    var state by remember { mutableStateOf(NexusState.IDLE) }
+fun NexusScreen(viewModel: ChatViewModel) {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
-    val messages = remember {
-        mutableStateListOf(
-            ChatMessage(fromUser = false, text = "Nexus est en ligne. Écris-moi quelque chose.")
-        )
+    val listState = rememberLazyListState()
+
+    // Auto-scroll vers le dernier message.
+    LaunchedEffect(ui.messages.size) {
+        if (ui.messages.isNotEmpty()) listState.animateScrollToItem(ui.messages.lastIndex)
     }
 
     Column(
@@ -63,19 +68,26 @@ fun NexusScreen() {
             .background(NexusBackground)
             .padding(16.dp)
     ) {
-        NexusCore(state = state)
+        NexusCore(state = ui.nexusState)
 
         Spacer(modifier = Modifier.height(16.dp))
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            items(messages) { msg ->
-                ChatBubble(msg)
-                Spacer(modifier = Modifier.height(8.dp))
-            }
+            items(ui.messages) { msg -> ChatBubble(msg) }
+        }
+
+        ui.pendingConfirmation?.let { pending ->
+            Spacer(modifier = Modifier.height(8.dp))
+            ConfirmationBar(
+                text = pending.text,
+                onConfirm = viewModel::confirmPendingAction,
+                onCancel = viewModel::cancelPendingAction,
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -88,33 +100,22 @@ fun NexusScreen() {
                 value = input,
                 onValueChange = { input = it },
                 modifier = Modifier.weight(1f),
+                enabled = ui.inputEnabled,
                 placeholder = { Text("Écris à Nexus...", color = NexusText.copy(alpha = 0.4f)) },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = NexusPurple,
                     unfocusedBorderColor = NexusPurpleDim,
                     focusedTextColor = NexusText,
-                    unfocusedTextColor = NexusText
+                    unfocusedTextColor = NexusText,
                 )
             )
             Spacer(modifier = Modifier.width(8.dp))
             Button(
                 onClick = {
-                    if (input.isNotBlank()) {
-                        messages.add(ChatMessage(fromUser = true, text = input))
-                        state = NexusState.THINKING
-                        // TODO Phase D/E : envoyer "input" à NexusBrain -> AI Manager (Gemini/Groq/xAI)
-                        // et remplacer cette réponse simulée par la vraie réponse IA.
-                        val userText = input
-                        input = ""
-                        messages.add(
-                            ChatMessage(
-                                fromUser = false,
-                                text = "(réponse simulée, en attente du cerveau IA) tu as dit : \"$userText\""
-                            )
-                        )
-                        state = NexusState.IDLE
-                    }
+                    viewModel.send(input)
+                    input = ""
                 },
+                enabled = ui.inputEnabled && input.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = NexusPurple)
             ) {
                 Text("Envoyer")
@@ -156,9 +157,11 @@ fun NexusCore(state: NexusState) {
 }
 
 @Composable
-fun ChatBubble(msg: ChatMessage) {
+fun ChatBubble(msg: NexusMessage) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
         horizontalArrangement = if (msg.fromUser) Arrangement.End else Arrangement.Start
     ) {
         Box(
@@ -174,6 +177,31 @@ fun ChatBubble(msg: ChatMessage) {
                 text = msg.text,
                 color = if (msg.fromUser) Color.White else NexusText
             )
+        }
+    }
+}
+
+@Composable
+fun ConfirmationBar(
+    text: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NexusSurface, RoundedCornerShape(12.dp))
+            .padding(12.dp)
+    ) {
+        Text(text = text, color = NexusText, fontSize = 13.sp)
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = NexusPurple)) {
+                Text("Confirmer")
+            }
+            OutlinedButton(onClick = onCancel) {
+                Text("Annuler", color = NexusText)
+            }
         }
     }
 }
