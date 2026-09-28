@@ -6,12 +6,25 @@ package com.nexus.assistant.core
  */
 enum class NexusState { IDLE, LISTENING, THINKING, SPEAKING, EXECUTING, ERROR }
 
-/** Un message de conversation. */
+/**
+ * Rôle d'un message de conversation : côté utilisateur ou côté Nexus.
+ * Mapping direct vers les rôles IA (user/model) via ContextBridge.
+ */
+enum class NexusRole { USER, ASSISTANT }
+
+/**
+ * Un message de conversation : rôle, contenu, horodatage.
+ * La persistance complète (Phase L) prendra appui sur ce modèle : il ne
+ * dépend ni d'Android ni d'un fournisseur IA.
+ */
 data class NexusMessage(
     val fromUser: Boolean,
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
-)
+) {
+    /** Rôle explicite, dérivé de [fromUser] (rétrocompatible Phase D). */
+    val role: NexusRole get() = if (fromUser) NexusRole.USER else NexusRole.ASSISTANT
+}
 
 /**
  * Intention détectée dans une entrée utilisateur.

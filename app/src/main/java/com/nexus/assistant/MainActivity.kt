@@ -98,6 +98,12 @@ fun NexusScreen(viewModel: ChatViewModel) {
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        // Phase F : pendant une requête, indication de réflexion + annulation.
+        if (ui.busy) {
+            ThinkingBar(onCancel = viewModel::cancel)
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -180,6 +186,31 @@ fun NexusCore(state: NexusState) {
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+/**
+ * Indicateur de réflexion + annulation de la requête en cours.
+ * Style existant conservé (surface sombre, violet, texte Nexus).
+ */
+@Composable
+fun ThinkingBar(onCancel: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NexusSurface, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Nexus réfléchit…",
+            color = NexusText.copy(alpha = 0.8f),
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedButton(onClick = onCancel) {
+            Text("Annuler", color = NexusText)
+        }
     }
 }
 

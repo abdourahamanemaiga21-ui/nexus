@@ -9,6 +9,7 @@ import com.nexus.assistant.core.tools.DeviceManager
 import com.nexus.assistant.core.tools.ReminderManager
 import com.nexus.assistant.core.tools.WebManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -25,10 +26,26 @@ import kotlinx.coroutines.withContext
  * Les outils indisponibles ne sont jamais exécutés : la réponse signale
  * l'indisponibilité au lieu de prétendre qu'une action a été faite.
  */
+/**
+ * Contrat conversationnel consommé par la UI : comprendre une entrée, exécuter
+ * une action confirmée. Dépendre de cette interface (et non de la classe
+ * concrète) permet de tester ChatViewModel avec un cerveau factice.
+ */
+interface NexusCortex {
+    suspend fun process(input: String, context: NexusContext): NexusResponse
+    suspend fun executePending(response: NexusResponse): NexusResponse
+}
+
 class NexusBrain(
     private val analyzer: IntentAnalyzer = IntentAnalyzer(),
     /** Couche IA optionnelle : null = mode local pur (comportement Phase D). */
     private val ai: AIOrchestrator? = null,
+    /**
+     * Dispatcher d'exécution injectable : le constructeur par défaut garde
+     * Dispatchers.Default, les tests injectent UnconfinedTestDispatcher.
+     * Aucun appel réseau ici : la couche ai/ gère ses propres threads IO.
+     */
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val registry: ToolRegistry = ToolRegistry(
         listOf(
             AppManager(),
@@ -38,14 +55,14 @@ class NexusBrain(
             ReminderManager(),
         )
     ),
-) {
+) : NexusCortex {
 
     /**
      * Point d'entrée unique. Retourne une réponse dont le texte provient
      * de Nexus lui-même (jamais d'une chaîne simulée en dur côté UI).
      */
-    suspend fun process(input: String, context: NexusContext): NexusResponse =
-        withContext(Dispatchers.Default) {
+    override suspend fun process(input: String, context: NexusContext): NexusResponse =
+        withContext(dispatcher) {
             val analysis = analyzer.analyze(input)
             buildResponse(analysis, context)
         }
@@ -54,7 +71,7 @@ class NexusBrain(
      * Exécute l'action portée par une réponse (typiquement après confirmation).
      * Résultat honnête : l'outil peut signaler son indisponibilité.
      */
-    suspend fun executePending(response: NexusResponse): NexusResponse {
+    override suspend fun executePending(response: NexusResponse): NexusResponse {
         val action = response.action
             ?: return response.copy(error = "aucune action à exécuter")
         val tool = registry.find(action.toolName)
