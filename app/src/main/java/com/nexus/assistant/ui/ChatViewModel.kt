@@ -8,6 +8,10 @@ import com.nexus.assistant.core.NexusCortex
 import com.nexus.assistant.core.NexusMessage
 import com.nexus.assistant.core.NexusResponse
 import com.nexus.assistant.core.NexusState
+import com.nexus.assistant.voice.SpeechEngine
+import com.nexus.assistant.voice.TTSManager
+import com.nexus.assistant.voice.VoiceChatBridge
+import com.nexus.assistant.voice.VoiceSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,10 +34,17 @@ import kotlinx.coroutines.launch
  * L'historique est couplé à l'UI : toute recomposition Compose le conserve
  * (le ViewModel survit à l'Activity). La persistance Phase L se branchera
  * ici sans changer le contrat.
+ *
+ * Phase G — voix : [ChatViewModel] implémente [VoiceChatBridge], la session
+ * vocale soumet donc le texte reconnu via exactement le même [send] que le
+ * clavier (même historique, même cerveau, même anti-concurrence). La session
+ * est optionnelle (null en tests sans voix) et libérée dans [onCleared].
  */
 class ChatViewModel(
     private val brain: NexusCortex = NexusBrain(),
-) : ViewModel() {
+    speechEngine: SpeechEngine? = null,
+    tts: TTSManager? = null,
+) : ViewModel(), VoiceChatBridge {
 
     data class UiState(
         val messages: List<NexusMessage> = listOf(
@@ -65,9 +76,68 @@ class ChatViewModel(
     /** Traitement en cours (envoi ou exécution) : un seul à la fois. */
     private var currentJob: Job? = null
 
+    /**
+     * Session vocale (Phase G) : créée seulement si moteurs fournis —
+     * les tests sans voix passent un seul paramètre et n'importent rien d'Android.
+     */
+    val voice: VoiceSession? = speechEngine?.let { engine ->
+        tts?.let { manager -> VoiceSession(engine, manager, this) }
+    }
+
+    // Flux vocaux exposés à l'UI (neutres si session absente en tests).
+    val voiceState: kotlinx.coroutines.flow.StateFlow<com.nexus.assistant.voice.VoiceState> =
+        voice?.state ?: MutableStateFlow(com.nexus.assistant.voice.VoiceState.IDLE)
+    val voicePartial: kotlinx.coroutines.flow.StateFlow<String> =
+        voice?.partial ?: MutableStateFlow("")
+    val voiceError: kotlinx.coroutines.flow.StateFlow<String?> =
+        voice?.error ?: MutableStateFlow(null)
+
+    // --- Pont voix → conversation (VoiceChatBridge) -------------------------
+
+    private var pendingVoiceCallback: ((Boolean) -> Unit)? = null
+    private var voiceReplyText: String? = null
+    private var voiceErrorText: String? = null
+
+    override val lastAssistantText: String?
+        get() = voiceReplyText
+
+    override val lastError: String?
+        get() = voiceErrorText
+
+    /**
+     * Soumission vocale : le texte reconnu suit exactement le chemin clavier.
+     * Le callback est garanti invoqué exactement une fois, quel que soit
+     * l'issue (réponse, échec, annulation, envoi refusé) — la session vocale
+     * ne peut jamais rester bloquée en THINKING.
+     */
+    override fun submit(text: String, callback: (Boolean) -> Unit) {
+        pendingVoiceCallback = callback
+        voiceReplyText = null
+        voiceErrorText = null
+        send(text)
+    }
+
+    /** Termine la soumission vocale (callback unique, champs déjà renseignés). */
+    private fun completeVoice(success: Boolean) {
+        val callback = pendingVoiceCallback ?: return
+        pendingVoiceCallback = null
+        callback(success)
+    }
+
     fun send(rawInput: String) {
         val input = rawInput.trim()
-        if (input.isEmpty() || _ui.value.busy) return
+        if (input.isEmpty() || _ui.value.busy) {
+            // Comportement texte inchangé (no-op) ; la voix, elle, doit toujours
+            // recevoir sa réponse pour ne pas rester bloquée.
+            if (input.isEmpty()) {
+                voiceErrorText = "Texte vide."
+                completeVoice(false)
+            } else if (_ui.value.busy) {
+                voiceErrorText = "Une requête est déjà en cours."
+                completeVoice(false)
+            }
+            return
+        }
 
         // Historique SANS le message courant : l'entrée part dans userInput,
         // le reste part dans history (évite le doublon côté IA).
@@ -104,6 +174,8 @@ class ChatViewModel(
             )
         }
         addNexusMessage("Requête annulée.")
+        voiceErrorText = "Requête annulée."
+        completeVoice(false)
     }
 
     /** Confirme une action sensible : exécution via le cerveau uniquement. */
@@ -128,7 +200,9 @@ class ChatViewModel(
 
     private fun emitResponse(response: NexusResponse) {
         currentJob = null
-        addNexusMessage(response.text)
+        // Une réponse d'erreur sans texte lisible ne crée jamais de bulle vide.
+        val display = response.text.ifBlank { "Une erreur est survenue. Réessaie." }
+        addNexusMessage(display)
         val shownState = if (response.state == NexusState.SPEAKING) NexusState.IDLE else response.state
         _ui.update {
             it.copy(
@@ -137,6 +211,17 @@ class ChatViewModel(
                 inputEnabled = true,
                 pendingConfirmation = if (response.requiresConfirmation) response else null,
             )
+        }
+        // Voix : une vraie réponse sera lue ; une erreur (ou un texte vide)
+        // n'est jamais envoyée au TTS — la session reçoit false + le message.
+        if (pendingVoiceCallback != null) {
+            if (response.isError || response.text.isBlank()) {
+                voiceErrorText = display
+                completeVoice(false)
+            } else {
+                voiceReplyText = response.text
+                completeVoice(true)
+            }
         }
     }
 
@@ -157,6 +242,8 @@ class ChatViewModel(
                 error = failure.message ?: "inconnue",
             )
         }
+        voiceErrorText = "Une erreur interne est survenue. Réessaie."
+        completeVoice(false)
     }
 
     private fun addUserMessage(text: String) {
@@ -169,5 +256,15 @@ class ChatViewModel(
         val message = NexusMessage(fromUser = false, text = text)
         history.add(message)
         _ui.update { it.copy(messages = it.messages + message) }
+    }
+
+    /**
+     * Destruction du ViewModel : la session vocale (STT + TTS) est libérée —
+     * aucune fuite de ressources ni de callback résiduel.
+     */
+    override fun onCleared() {
+        voice?.release()
+        pendingVoiceCallback = null
+        super.onCleared()
     }
 }

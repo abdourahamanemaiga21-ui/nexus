@@ -1,8 +1,15 @@
 package com.nexus.assistant
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -16,12 +23,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
 import com.nexus.assistant.ai.AIManager
 import com.nexus.assistant.ai.GeminiProvider
 import com.nexus.assistant.ai.GroqProvider
@@ -31,6 +41,9 @@ import com.nexus.assistant.core.NexusBrain
 import com.nexus.assistant.core.NexusMessage
 import com.nexus.assistant.core.NexusState
 import com.nexus.assistant.ui.ChatViewModel
+import com.nexus.assistant.voice.AndroidSpeechEngine
+import com.nexus.assistant.voice.AndroidTTSManager
+import com.nexus.assistant.voice.VoiceState
 
 // Palette : noir profond + violet néon
 val NexusBackground = Color(0xFF0A0A0F)
@@ -63,7 +76,14 @@ class MainActivity : ComponentActivity() {
                         XAIProvider(),
                     ),
                 )
-                return ChatViewModel(NexusBrain(ai = ai)) as T
+                // Phase G : moteurs vocaux réels (contexte application uniquement,
+                // libérés dans onCleared du ViewModel — aucune fuite d'Activity).
+                val appContext = applicationContext
+                val speechEngine = AndroidSpeechEngine(appContext) { permission ->
+                    ContextCompat.checkSelfPermission(appContext, permission)
+                }
+                val tts = AndroidTTSManager(appContext)
+                return ChatViewModel(NexusBrain(ai = ai), speechEngine, tts) as T
             }
         }
     }
@@ -87,8 +107,38 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun NexusScreen(viewModel: ChatViewModel) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val voicePartial by viewModel.voicePartial.collectAsStateWithLifecycle()
+    val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+
+    // Permission microphone demandée uniquement au premier appui sur le micro
+    // (jamais en boucle : refus → explication + usage texte intact).
+    val micPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) viewModel.voice?.startListening()
+        else viewModel.voice?.onMicrophoneDenied()
+    }
+    val onMicClick: () -> Unit = {
+        val session = viewModel.voice
+        if (session != null) {
+            when (voiceState) {
+                VoiceState.LISTENING -> session.stopListening()
+                VoiceState.SPEAKING -> session.startListening() // interruption : TTS coupé puis écoute
+                else -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) session.startListening()
+                    else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
+    }
 
     // Auto-scroll vers le dernier message.
     LaunchedEffect(ui.messages.size) {
@@ -108,6 +158,41 @@ fun NexusScreen(viewModel: ChatViewModel) {
         // Phase F : pendant une requête, indication de réflexion + annulation.
         if (ui.busy) {
             ThinkingBar(onCancel = viewModel::cancel)
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        // Phase G : barres vocales (design ThinkingBar conservé).
+        when (voiceState) {
+            VoiceState.LISTENING -> {
+                VoiceBar("Nexus écoute…", voicePartial, onStop = { viewModel.voice?.stopListening() })
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            VoiceState.SPEAKING -> {
+                VoiceBar("Nexus parle…", null, onStop = { viewModel.voice?.stopSpeaking() })
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            else -> {}
+        }
+
+        // Phase G : erreur vocale lisible (permission refusée, moteur indisponible…)
+        // avec accès aux réglages si le micro manque — jamais de boucle de demande.
+        voiceError?.let { message ->
+            val micGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            VoiceErrorBar(
+                message = message,
+                showSettings = !micGranted,
+                onOpenSettings = {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ),
+                    )
+                },
+            )
             Spacer(modifier = Modifier.height(8.dp))
         }
 
@@ -135,6 +220,17 @@ fun NexusScreen(viewModel: ChatViewModel) {
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Phase G : bouton microphone (état visuel LISTENING en violet).
+            IconButton(
+                onClick = onMicClick,
+                enabled = ui.inputEnabled,
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = if (voiceState == VoiceState.LISTENING) NexusPurple else NexusSurface,
+                ),
+            ) {
+                Text("🎙", fontSize = 18.sp)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -217,6 +313,63 @@ fun ThinkingBar(onCancel: () -> Unit) {
         )
         OutlinedButton(onClick = onCancel) {
             Text("Annuler", color = NexusText)
+        }
+    }
+}
+
+/**
+ * Barre vocale (écoute ou lecture) : même style que ThinkingBar, design conservé.
+ * [partial] : texte reconnu en direct pendant l'écoute (facultatif).
+ */
+@Composable
+fun VoiceBar(label: String, partial: String?, onStop: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NexusSurface, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, color = NexusPurple, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            if (!partial.isNullOrBlank()) {
+                Text(
+                    text = partial,
+                    color = NexusText.copy(alpha = 0.6f),
+                    fontSize = 12.sp,
+                    fontStyle = FontStyle.Italic,
+                )
+            }
+        }
+        OutlinedButton(onClick = onStop) {
+            Text("Arrêter", color = NexusText)
+        }
+    }
+}
+
+/**
+ * Barre d'erreur vocale : même style que VoiceBar/ThinkingBar, design conservé.
+ * [showSettings] propose d'ouvrir les réglages système quand le micro manque.
+ */
+@Composable
+fun VoiceErrorBar(message: String, showSettings: Boolean, onOpenSettings: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NexusSurface, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = message,
+            color = NexusText.copy(alpha = 0.8f),
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (showSettings) {
+            OutlinedButton(onClick = onOpenSettings) {
+                Text("Réglages", color = NexusText)
+            }
         }
     }
 }
