@@ -53,8 +53,15 @@ class MainActivity : ComponentActivity() {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val keyStore = SecureApiKeyStore.create(applicationContext)
                 val ai = AIManager(
+                    // Rapide en primaire, robuste en repli : si le modele lite
+                    // est surcharge (503), AIManager reessaie avec 3.8-flash
+                    // avant de declencher les fournisseurs non implementes.
                     primary = GeminiProvider(keyProvider = keyStore),
-                    fallbacks = listOf(GroqProvider(), XAIProvider()),
+                    fallbacks = listOf(
+                        GeminiProvider(keyProvider = keyStore, model = "gemini-3.8-flash"),
+                        GroqProvider(),
+                        XAIProvider(),
+                    ),
                 )
                 return ChatViewModel(NexusBrain(ai = ai)) as T
             }

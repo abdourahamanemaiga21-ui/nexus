@@ -38,8 +38,9 @@ class GeminiProvider(
     private val network: NetworkChecker? = null,
     private val timeoutMillis: Long = 30_000,
     // gemini-2.5-flash n'est plus disponible pour les nouveaux comptes API ;
-    // 3.8-flash est le modèle recommandé par l'API elle-même (validé live).
-    private val model: String = "gemini-3.8-flash",
+    // flash-lite-latest est le plus rapide mesure (1,4 s vs 3,3 s pour 3.8) ;
+    // 3.8-flash reste monté en repli par AIManager via MainActivity.
+    private val model: String = "gemini-flash-lite-latest",
     private val http: HttpExchange? = null,
 ) : AIProvider {
 
