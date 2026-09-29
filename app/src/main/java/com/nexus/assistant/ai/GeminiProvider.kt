@@ -37,7 +37,9 @@ class GeminiProvider(
     private val keyProvider: ApiKeyProvider,
     private val network: NetworkChecker? = null,
     private val timeoutMillis: Long = 30_000,
-    private val model: String = "gemini-2.5-flash",
+    // gemini-2.5-flash n'est plus disponible pour les nouveaux comptes API ;
+    // 3.8-flash est le modèle recommandé par l'API elle-même (validé live).
+    private val model: String = "gemini-3.8-flash",
     private val http: HttpExchange? = null,
 ) : AIProvider {
 
