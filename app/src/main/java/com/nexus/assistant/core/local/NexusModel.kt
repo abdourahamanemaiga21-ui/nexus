@@ -1,0 +1,178 @@
+package com.nexus.assistant.core.local
+
+import kotlinx.serialization.Serializable
+
+/** Langue de l'interface et des réponses (zip : copy.ts FR/EN). */
+@Serializable
+enum class Locale { FR, EN }
+
+/** Ton de la voix IA (zip : Personality). */
+@Serializable
+enum class Personality { PRECISE, FRIENDLY, CONCISE }
+
+/** Mode de réponses parlées (zip : VoiceMode). */
+@Serializable
+enum class VoiceMode { NEVER, VOICE, ALWAYS }
+
+/** États du Core (zip : CoreState). */
+enum class CoreState { IDLE, LISTENING, THINKING, SPEAKING, EXECUTING, ERROR }
+
+/**
+ * Une action produite par un intent local ou par le cloud, exactement le
+ * modèle [ClientAction] du zip : timer, reminder, open, memory, note,
+ * youtube, search, call, sms.
+ */
+@Serializable
+sealed interface ClientAction {
+    @Serializable
+    data class Timer(val seconds: Int, val label: String) : ClientAction
+
+    @Serializable
+    data class Reminder(val text: String, val whenMillis: Long) : ClientAction
+
+    /** Routine récurrente : re-programmée automatiquement après chaque déclenchement. */
+    @Serializable
+    data class Routine(val text: String, val whenMillis: Long, val repeat: String) : ClientAction
+
+    @Serializable
+    data class Open(val url: String, val title: String) : ClientAction
+
+    @Serializable
+    data class Memory(val fact: String) : ClientAction
+
+    @Serializable
+    data class Note(val title: String, val body: String) : ClientAction
+
+    @Serializable
+    data class Youtube(val query: String, val url: String) : ClientAction
+
+    @Serializable
+    data class Search(val query: String, val url: String) : ClientAction
+
+    @Serializable
+    data class Call(val number: String, val url: String) : ClientAction
+
+    @Serializable
+    data class Sms(val number: String, val url: String, val body: String? = null) : ClientAction
+}
+
+/** Fait mémorisé durablement (zip : MemoryFact). */
+@Serializable
+data class MemoryFact(
+    val id: String,
+    val fact: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+/** Note utilisateur (zip : NoteItem). */
+@Serializable
+data class NoteItem(
+    val id: String,
+    val title: String,
+    val body: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+/** Rappel planifié (zip : ReminderItem). */
+@Serializable
+data class ReminderItem(
+    val id: String,
+    val text: String,
+    val whenMillis: Long,
+    val notified: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    /** Routine récurrente : "daily" (chaque jour), "weekdays" ; null = one-shot. */
+    val routine: String? = null,
+)
+
+/** Minuteur en cours (zip : TimerItem). */
+@Serializable
+data class TimerItem(
+    val id: String,
+    val label: String,
+    val endsAt: Long,
+)
+
+/** Message de conversation avec ses chips d'actions (zip : ChatMessage). */
+@Serializable
+data class ChatLine(
+    val id: String,
+    val fromUser: Boolean,
+    val text: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val imageDataBase64: String? = null,
+    val actionLabels: List<String> = emptyList(),
+)
+
+/** Réglages persistés (zip : Settings). */
+@Serializable
+data class NexusSettings(
+    val locale: Locale = Locale.FR,
+    val personality: Personality = Personality.FRIENDLY,
+    val voiceMode: VoiceMode = VoiceMode.VOICE,
+    val userName: String = "",
+    val onboarded: Boolean = false,
+    /** Assistant actif en arrière-plan (service premier plan + notifications). */
+    val assistantActive: Boolean = false,
+    /** Activation vocale : réveil par le mot-clé « Nexus » depuis n'importe quelle app. */
+    val wakeWord: Boolean = false,
+    /** Basculement automatique en ligne/hors ligne (réponses locales sans réseau). */
+    val smartOffline: Boolean = true,
+    /** Style de l'orbe : 0 halo, 1 particules, 2 anneau pulsé, 3 minimaliste. */
+    val orbStyle: Int = 0,
+    /** Teinte de l'orbe (index dans OrbTheme.list). */
+    val orbTheme: Int = 0,
+)
+
+/** Commande média standard (gateway MediaControllerGateway). */
+@Serializable
+enum class MediaCommand { PLAY, PAUSE, NEXT, PREVIOUS }
+
+/** Résultat d'un intent local (zip : LocalIntent). */
+sealed interface LocalIntent {
+    /** Réponse immédiate, avec actions éventuelles. */
+    data class Reply(val text: String, val actions: List<ClientAction> = emptyList()) : LocalIntent
+
+    /** Météo à charger en réseau (zip : { type: "weather", location }). */
+    data class Weather(val location: String) : LocalIntent
+
+    /** Stop / silence. */
+    data object Stop : LocalIntent
+
+    // --- Phase actions Android étendues ------------------------------------
+
+    /** Ouvrir une application installée par son nom (résolution PackageManager). */
+    data class OpenApp(val name: String) : LocalIntent
+
+    /** Contrôle du média courant (lecture/pause/suivant/précédent). */
+    data class MediaControl(val command: MediaCommand) : LocalIntent
+
+    /** Événement calendrier natif (gateway CalendarLauncher). */
+    data class CalendarEvent(val title: String, val startMillis: Long, val endMillis: Long) : LocalIntent
+
+    /** Lire ce qui est affiché à l'écran (accessibilité). */
+    data object ReadScreen : LocalIntent
+
+    /** Toucher l'élément visible portant ce texte. */
+    data class TapOn(val label: String) : LocalIntent
+
+    /** Action globale d'accessibilité (retour/accueil/récents). */
+    data class GlobalAction(val kind: com.nexus.assistant.core.vision.ScreenAction) : LocalIntent
+
+    /** Mission pour l'agent autonome : planifier puis enchaîner. */
+    data class AgentRun(val goal: String) : LocalIntent
+}
+
+/** Libellé d'une action pour les chips (zip : actionChipLabel). */
+fun ClientAction.chipLabel(locale: Locale): String = when (this) {
+    is ClientAction.Timer -> if (locale == Locale.FR) "Minuteur · $label" else "Timer · $label"
+    is ClientAction.Reminder -> if (locale == Locale.FR) "Rappel · $text" else "Reminder · $text"
+    is ClientAction.Routine -> if (locale == Locale.FR) "Routine $repeat · $text" else "Routine $repeat · $text"
+    is ClientAction.Open -> title
+    is ClientAction.Memory -> if (locale == Locale.FR) "Mémorisé" else "Remembered"
+    is ClientAction.Note -> if (locale == Locale.FR) "Note · $title" else "Note · $title"
+    is ClientAction.Youtube -> "YouTube · $query"
+    is ClientAction.Search -> if (locale == Locale.FR) "Recherche · $query" else "Search · $query"
+    is ClientAction.Call -> if (locale == Locale.FR) "Appel · $number" else "Call · $number"
+    is ClientAction.Sms -> "SMS · $number"
+}

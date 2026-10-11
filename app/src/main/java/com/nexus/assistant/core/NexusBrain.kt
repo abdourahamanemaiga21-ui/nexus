@@ -4,8 +4,10 @@ import com.nexus.assistant.ai.AIOrchestrator
 import com.nexus.assistant.ai.AiResult
 import com.nexus.assistant.ai.ContextBridge
 import com.nexus.assistant.core.tools.AppManager
+import com.nexus.assistant.core.tools.CalendarManager
 import com.nexus.assistant.core.tools.CommunicationManager
 import com.nexus.assistant.core.tools.DeviceManager
+import com.nexus.assistant.core.tools.MediaManager
 import com.nexus.assistant.core.tools.ReminderManager
 import com.nexus.assistant.core.tools.WebManager
 import kotlinx.coroutines.CancellationException
@@ -15,16 +17,19 @@ import kotlinx.coroutines.withContext
 
 /**
  * Cerveau local de Nexus : reçoit une entrée + un contexte, détermine
- * l'intention, prépare l'action et produit une [NexusResponse] structurée.
+ * l'intention, prépare l'exécution et produit une [NexusResponse] structurée.
  *
- * Le cerveau reste indépendant des fournisseurs : quand l'intention est
+ * Le cerveau orchestre, les outils agissent : aucune logique Android ici.
+ * Le flux reste : input → IntentAnalyzer → NexusIntent → ToolRegistry →
+ * NexusTool → ToolResult → NexusResponse. Quand l'intention est
  * conversationnelle (ou inconnue), il délègue la génération du texte à
- * [AIManager] (Gemini, avec fallbacks), via la passerelle [ContextBridge].
- * Gemini ne déclenche JAMAIS d'action Android : seul le registre d'outils
- * exécute, après confirmation si l'action est sensible.
+ * [AIOrchestrator] via la passerelle [ContextBridge]. L'IA ne déclenche
+ * JAMAIS d'action Android : seul le registre exécute, après confirmation
+ * si l'action est sensible.
  *
- * Les outils indisponibles ne sont jamais exécutés : la réponse signale
- * l'indisponibilité au lieu de prétendre qu'une action a été faite.
+ * Phase H : les actions non sensibles disponibles sont exécutées immédiatement
+ * par [executePending] (même chemin que la confirmation : un seul mécanisme).
+ * Les actions sensibles (CALL/SMS/EMAIL) attendent le « Oui » de l'utilisateur.
  */
 /**
  * Contrat conversationnel consommé par la UI : comprendre une entrée, exécuter
@@ -41,8 +46,8 @@ class NexusBrain(
     /** Couche IA optionnelle : null = mode local pur (comportement Phase D). */
     private val ai: AIOrchestrator? = null,
     /**
-     * Dispatcher d'exécution injectable : le constructeur par défaut garde
-     * Dispatchers.Default, les tests injectent UnconfinedTestDispatcher.
+     * Dispatcher injectable : le constructeur par défaut garde
+     * Dispatchers.Default, les tests injectent StandardTestDispatcher.
      * Aucun appel réseau ici : la couche ai/ gère ses propres threads IO.
      */
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -53,6 +58,8 @@ class NexusBrain(
             WebManager(),
             CommunicationManager(),
             ReminderManager(),
+            CalendarManager(),
+            MediaManager(),
         )
     ),
 ) : NexusCortex {
@@ -68,7 +75,8 @@ class NexusBrain(
         }
 
     /**
-     * Exécute l'action portée par une réponse (typiquement après confirmation).
+     * Exécute l'action portée par une réponse. Utilisé après confirmation
+     * (actions sensibles) ou juste après process (actions non sensibles).
      * Résultat honnête : l'outil peut signaler son indisponibilité.
      */
     override suspend fun executePending(response: NexusResponse): NexusResponse {
@@ -77,9 +85,22 @@ class NexusBrain(
         val tool = registry.find(action.toolName)
             ?: return response.copy(error = "outil introuvable : ${action.toolName}")
         return when (val result = tool.execute(action)) {
-            is ToolResult.Success -> NexusResponse(result.message, action.intent, NexusState.IDLE, action)
+            is ToolResult.Success -> NexusResponse(
+                result.message,
+                action.intent,
+                NexusState.IDLE,
+                action,
+            )
             is ToolResult.Unavailable -> response.copy(text = result.reason, error = result.reason)
             is ToolResult.Failure -> response.copy(text = result.message, error = result.message)
+            is ToolResult.PermissionRequired -> response.copy(
+                text = result.message,
+                error = "permission requise : ${result.permission}",
+                permissionNeeded = result.permission,
+            )
+            is ToolResult.NotFound -> response.copy(text = result.message, error = result.message)
+            is ToolResult.InvalidInput -> response.copy(text = result.message, error = result.message)
+            is ToolResult.Cancelled -> response.copy(text = result.message, error = result.message)
         }
     }
 
@@ -123,10 +144,12 @@ class NexusBrain(
                 text = chatReply(context),
                 intent = NexusIntent.CHAT,
                 state = NexusState.IDLE,
+                action = null,
             )
         }
 
-        // Intention actionnable : exécuter l'outil s'il est disponible.
+        // Intention actionnable non sensible : exécuter immédiatement via le
+        // chemin standard (executePending), comme une action confirmée.
         if (tool == null) {
             return NexusResponse(
                 text = "Aucun outil n'est enregistré pour cette intention ($analysis.intent).",
@@ -147,11 +170,13 @@ class NexusBrain(
             )
         }
 
-        return NexusResponse(
-            text = "C'est parti.",
-            intent = analysis.intent,
-            state = NexusState.EXECUTING,
-            action = action,
+        return executePending(
+            NexusResponse(
+                text = "C'est parti.",
+                intent = analysis.intent,
+                state = NexusState.EXECUTING,
+                action = action,
+            ),
         )
     }
 
@@ -197,7 +222,11 @@ class NexusBrain(
         }
         NexusIntent.SMS -> {
             val recipient = analysis.parameters["recipient"]?.takeIf { it.isNotBlank() } ?: "ce contact"
-            "Veux-tu envoyer un SMS à \"$recipient\" ? Confirme pour que je l'envoie."
+            "Veux-tu envoyer un SMS à \"$recipient\" ? Confirme pour que je le prépare."
+        }
+        NexusIntent.EMAIL -> {
+            val to = analysis.parameters["to"]?.takeIf { it.isNotBlank() } ?: "ce destinataire"
+            "Veux-tu préparer un e-mail à \"$to\" ? Confirme pour que je l'ouvre."
         }
         else -> "Cette action est sensible. Confirme pour continuer."
     }
@@ -218,22 +247,21 @@ class NexusBrain(
                 "Je suis Nexus, ton assistant personnel. Je fonctionne ici en mode local : " +
                     "je reconnais tes intentions et je prépare les actions."
             greeting ->
-                "Bonjour ! Je suis Nexus. Je comprends tes demandes locales : ouvrir une app, un rappel, " +
-                    "la météo... Pose-moi quelque chose."
+                "Bonjour ! Je suis Nexus. Je comprends tes demandes locales : ouvrir une app, " +
+                    "appeler, des rappels, la recherche web... Pose-moi quelque chose."
             else ->
                 "J'ai bien reçu ton message. Je fonctionne en mode local : configure ta clé Gemini " +
                     "pour activer les réponses IA complètes."
         }
     }
 
+    /**
+     * Messages d'indisponibilité honnêtes. Phase H : seuls WEATHER et les
+     * intentions sans outil restent non implémentées (Phase I+).
+     */
     private fun unavailableText(intent: NexusIntent, toolName: String): String = when (intent) {
-        NexusIntent.OPEN_APP -> "Je sais ouvrir des applications, mais cet outil n'est pas encore actif ($toolName). Il arrive à la Phase H."
         NexusIntent.WEATHER -> "La météo n'est pas encore branchée ($toolName). Ça arrive à la Phase I."
-        NexusIntent.REMINDER -> "Les rappels ne sont pas encore actifs ($toolName). Phase I."
-        NexusIntent.CALENDAR -> "Le calendrier n'est pas encore actif ($toolName). Phase I."
-        NexusIntent.SEARCH_WEB -> "La recherche web n'est pas encore branchée ($toolName). Phase I."
-        NexusIntent.MEDIA -> "Le contrôle média n'est pas encore actif ($toolName). Phase I."
-        NexusIntent.SYSTEM_ACTION -> "Les actions système (lampe, volume, batterie) arrivent à la Phase H ($toolName)."
-        else -> "Cet outil ($toolName) n'est pas encore disponible."
+        NexusIntent.MEDIA -> "Le contrôle média n'est pas encore actif ($toolName)."
+        else -> "Cet outil ($toolName) n'est pas branché sur Android : cette action n'est pas encore disponible."
     }
 }

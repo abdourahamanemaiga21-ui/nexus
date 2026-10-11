@@ -65,6 +65,11 @@ class ChatViewModel(
         val busy: Boolean = false,
         /** Dernière erreur interne (message sanitizé), hors conversation. */
         val error: String? = null,
+        /**
+         * Permission runtime manquante signalée par un outil Phase H :
+         * la UI peut proposer d'ouvrir les réglages de l'application.
+         */
+        val permissionNeeded: String? = null,
     )
 
     private val _ui = MutableStateFlow(UiState())
@@ -124,6 +129,28 @@ class ChatViewModel(
         callback(success)
     }
 
+    /**
+     * Phase H : « Oui » / « Non » (texte ou voix) pendant une confirmation
+     * pilotent le mécanisme Phase D existant — aucun nouveau système. Toute
+     * autre entrée annule implicitement la demande en attente : la question
+     * resterait sinon sans réponse cohérente dans la conversation.
+     */
+    private fun confirmationAnswerOrNull(input: String): Boolean? {
+        if (_ui.value.pendingConfirmation == null) return null
+        val normalized = input
+            .lowercase()
+            .removePrefix("nexus")
+            .trim()
+            .trim('!', '.', ',', '?', ' ')
+        val yes = listOf("oui", "ouais", "yes", "confirme", "confirmes", "vas-y", "vas y", "go", "d'accord", "daccord", "ok")
+        val no = listOf("non", "no", "annule", "annules", "stop", "refuse", "pas maintenant")
+        return when {
+            normalized in yes -> true
+            normalized in no -> false
+            else -> null // entrée quelconque : traitée normalement (annule la demande)
+        }
+    }
+
     fun send(rawInput: String) {
         val input = rawInput.trim()
         if (input.isEmpty() || _ui.value.busy) {
@@ -137,6 +164,21 @@ class ChatViewModel(
                 completeVoice(false)
             }
             return
+        }
+
+        // Phase H : réponse directe à une confirmation en attente (voix ou texte).
+        when (confirmationAnswerOrNull(input)) {
+            true -> {
+                addUserMessage(input)
+                confirmPendingAction()
+                return
+            }
+            false -> {
+                addUserMessage(input)
+                cancelPendingAction()
+                return
+            }
+            null -> Unit // pas de confirmation en attente (ou réponse non oui/non)
         }
 
         // Historique SANS le message courant : l'entrée part dans userInput,
@@ -171,6 +213,7 @@ class ChatViewModel(
                 busy = false,
                 inputEnabled = true,
                 pendingConfirmation = null,
+                permissionNeeded = null,
             )
         }
         addNexusMessage("Requête annulée.")
@@ -195,7 +238,28 @@ class ChatViewModel(
     fun cancelPendingAction() {
         val pending = _ui.value.pendingConfirmation ?: return
         addNexusMessage("Action annulée, rien n'a été exécuté.")
-        _ui.update { it.copy(nexusState = NexusState.IDLE, busy = false, pendingConfirmation = null) }
+        _ui.update {
+            it.copy(nexusState = NexusState.IDLE, busy = false, pendingConfirmation = null, permissionNeeded = null)
+        }
+    }
+
+    /**
+     * Phase H : réponse de l'utilisateur à la demande runtime d'une permission
+     * signalée par un outil. Refus → message clair, réglages proposés via la
+     * barre UI ; accord → l'utilisateur relance simplement sa demande.
+     */
+    fun onPermissionResult(permission: String, granted: Boolean) {
+        _ui.update { it.copy(permissionNeeded = null) }
+        if (!granted) {
+            addNexusMessage(
+                "D'accord, je n'utiliserai pas cette permission. Tu pourras l'accorder depuis les réglages si tu changes d'avis.",
+            )
+        }
+    }
+
+    /** Ferme la barre de permission sans action. */
+    fun dismissPermission() {
+        _ui.update { it.copy(permissionNeeded = null) }
     }
 
     private fun emitResponse(response: NexusResponse) {
@@ -210,6 +274,7 @@ class ChatViewModel(
                 busy = false,
                 inputEnabled = true,
                 pendingConfirmation = if (response.requiresConfirmation) response else null,
+                permissionNeeded = response.permissionNeeded,
             )
         }
         // Voix : une vraie réponse sera lue ; une erreur (ou un texte vide)

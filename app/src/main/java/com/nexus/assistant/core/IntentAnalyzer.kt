@@ -4,6 +4,11 @@ package com.nexus.assistant.core
  * Analyse locale et déterministe de l'entrée utilisateur : détection
  * d'intention + extraction de paramètres. Zéro dépendance réseau/IA.
  * Sera complétée (pas remplacée) par une analyse IA en Phase E.
+ *
+ * Phase H : intentions média/paramètres/URL/e-mail ajoutées, extraction du
+ * corps de SMS, des numéros explicites et des événements. L'ordre des règles
+ * compte : les plus spécifiques d'abord (paramètres avant apps, e-mail avant
+ * SMS générique, URL avant ouverture d'app).
  */
 class IntentAnalyzer {
 
@@ -12,6 +17,7 @@ class IntentAnalyzer {
         "youtube" to "YouTube",
         "chrome" to "Chrome",
         "camera" to "Appareil photo",
+        "appareil photo" to "Appareil photo",
         "galerie" to "Galerie",
         "gallery" to "Galerie",
         "maps" to "Maps",
@@ -36,58 +42,122 @@ class IntentAnalyzer {
     )
 
     private val rules: List<Rule> = listOf(
+        // 1. Réglages : « paramètres d'affichage » (avant ouverture d'app)
         Rule(
-            NexusIntent.OPEN_APP,
+            NexusIntent.DEVICE_SETTINGS,
             listOf(
-                Regex("""(?:ouvre|lance|démarre|demarre|open|launch)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""param[èe]tres?\s+d[''](affichage|[ée]cran)\b.*""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 2. URL explicite : « va sur google.com », « ouvre example.org/x »
         Rule(
-            NexusIntent.WEATHER,
+            NexusIntent.OPEN_URL,
             listOf(
-                Regex("""(?:quel(?:le)?\s+temps|météo|meteo|température|temperature|weather|va\s+t-il\s+pleuvoir)""", RegexOption.IGNORE_CASE),
+                Regex("""(?:va\s+sur|vas\s+sur|allez\s+sur|go\s+to|ouvre|lance)\s+((?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?)\s*$""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 3. Réglages système : « ouvre les paramètres Wi-Fi », « paramètres bluetooth »
+        Rule(
+            NexusIntent.DEVICE_SETTINGS,
+            listOf(
+                Regex("""(?:ouvre|lance|affiche|montre)?\s*(?:les\s+|le\s+|la\s+)?param[èe]tres?\s+(?:de\s+|du\s+|de\s+la\s+|des\s+)?(wi-?fi|bluetooth|r[ée]seau|localisation|gps|affichage|[ée]cran|son|volume|donn[ée]es|applications?|nexus)\b.*""", RegexOption.IGNORE_CASE),
+                Regex("""^param[èe]tres?\s+(?:wi-?fi|bluetooth|r[ée]seau|localisation|gps|affichage|[ée]cran|son|volume|donn[ée]es)\b.*""", RegexOption.IGNORE_CASE),
+            ),
+        ),
+        // 4. E-mail (avant le SMS générique)
+        Rule(
+            NexusIntent.EMAIL,
+            listOf(
+                Regex("""(?:envoie|écris|ecris|envoyer)\s+(?:un\s+|une\s+)?(?:e-?mail|mail|courriel)\s+(?:à|a|vers|au|aux)\s+(\S+@\S+)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""(?:e-?mail|mail|courriel)\s+(?:à|a|vers)\s+(\S+@\S+)\s*$""", RegexOption.IGNORE_CASE),
+            ),
+        ),
+        // 5. Appel : contact ou numéro explicite, « appelle »/« compose »
         Rule(
             NexusIntent.CALL,
             listOf(
-                Regex("""(?:appelle|appel(?:e|-er)?|phone|appeler|call)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""(?:appelle|appel(?:e|-er)?|appeler|call|compose(?:r)?|num[ée]rote)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 6. SMS avec destinataire (+ corps optionnel « dis que ... »)
         Rule(
             NexusIntent.SMS,
             listOf(
-                Regex("""(?:envoie|écris|ecris|sms|texto|message\s+à|message\s+a)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""(?:envoie|écris|ecris|envoyer)\s+(?:un\s+)?(?:sms|texto|message)\s+(?:à|a|vers|au|aux)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""(?:sms|texto)\s+(?:à|a|vers)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""(?:envoie|écris|ecris)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""(?:message|texto)\s+à\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 7. Rappel
         Rule(
             NexusIntent.REMINDER,
             listOf(
                 Regex("""(?:rappelle[- ]?moi|rappel[- ]?moi|remind\s+me|réveille|reveille)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 8. Calendrier
         Rule(
             NexusIntent.CALENDAR,
             listOf(
-                Regex("""(?:ajoute|planifie|planifies?|crée|cree|nouvel\s+événement|nouvel\s+evenement|agenda|calendrier)\b.*""", RegexOption.IGNORE_CASE),
+                Regex("""(?:ajoute|ajouter|planifie|planifies?|crée|cree|nouvel\s+événement|nouvel\s+evenement)\s+(?:un\s+|au\s+)?(?:événement\s+|evenement\s+|rendez[- ]vous\s+|rdv\s+)?(?:nommé\s+|appelé\s+)?(.+?)\s*$""", RegexOption.IGNORE_CASE),
+                Regex("""(?:agenda|calendrier)\b.*""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 9. Média : piste, pause, reprise (les plus spécifiques d'abord)
+        Rule(
+            NexusIntent.MEDIA_NEXT,
+            listOf(
+                Regex("""(?:piste|morceau|chanson|musique|titre|vidéo)?\s*(?:suivante?|next)\b""", RegexOption.IGNORE_CASE),
+            ),
+        ),
+        Rule(
+            NexusIntent.MEDIA_PREVIOUS,
+            listOf(
+                Regex("""(?:piste|morceau|chanson|musique|titre|vidéo)?\s*(?:pr[ée]c[ée]dente?|previous)\b""", RegexOption.IGNORE_CASE),
+            ),
+        ),
+        Rule(
+            NexusIntent.MEDIA_PAUSE,
+            listOf(
+                Regex("""(?:mets?|met|mise)\s+en\s+pause\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?:pause|stop|arrête|arrete|coupe)\s+(?:la\s+musique|le\s+média|le\s+media|la\s+lecture|la\s+chanson)\b""", RegexOption.IGNORE_CASE),
+                Regex("""^pause\s*$""", RegexOption.IGNORE_CASE),
+            ),
+        ),
+        Rule(
+            NexusIntent.MEDIA_PLAY,
+            listOf(
+                Regex("""(?:reprends?|reprend|reprise|reprendre|relance)\s+(?:la\s+musique|la\s+lecture|le\s+média|le\s+media|la\s+chanson)?""", RegexOption.IGNORE_CASE),
+                Regex("""(?:mets?|met|joue|lance|play)\s+(?:la\s+musique|une\s+chanson|des\s+musiques|de\s+la\s+musique|music)\b""", RegexOption.IGNORE_CASE),
+            ),
+        ),
+        // 10. Recherche web
         Rule(
             NexusIntent.SEARCH_WEB,
             listOf(
                 Regex("""(?:cherche|recherche|search|google(?:r)?)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 11. Météo
         Rule(
-            NexusIntent.MEDIA,
+            NexusIntent.WEATHER,
             listOf(
-                Regex("""(?:mets?|met(?:s)?|joue|play)\s+(?:la\s+musique|une\s+chanson|des\s+musiques|de\s+la\s+musique|music)""", RegexOption.IGNORE_CASE),
+                Regex("""(?:quel(?:le)?\s+temps|météo|meteo|température|temperature|weather|va\s+t-il\s+pleuvoir)""", RegexOption.IGNORE_CASE),
             ),
         ),
+        // 12. Ouverture d'application
+        Rule(
+            NexusIntent.OPEN_APP,
+            listOf(
+                Regex("""(?:ouvre|lance|démarre|demarre|open|launch)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE),
+            ),
+        ),
+        // 13. Actions système génériques (lampe, volume, wifi...) → réglages
         Rule(
             NexusIntent.SYSTEM_ACTION,
             listOf(
-                Regex("""(?:batterie|lampe|torche|flash|volume|wifi|bluetooth|mode\s+avion|lumière|lumiere)""", RegexOption.IGNORE_CASE),
+                Regex("""(?:batterie|lampe|torche|flash|volume|wifi|wi-?fi|bluetooth|mode\s+avion|lumière|lumiere)""", RegexOption.IGNORE_CASE),
             ),
         ),
     )
@@ -146,11 +216,74 @@ class IntentAnalyzer {
         NexusIntent.OPEN_APP -> mapOf(
             "appName" to (match.groupValues.getOrNull(1)?.trim()?.let { resolveAppName(it) } ?: ""),
         )
-        NexusIntent.CALL -> mapOf("contact" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
-        NexusIntent.SMS -> mapOf("recipient" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
+        NexusIntent.OPEN_URL -> mapOf("url" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
+        NexusIntent.CALL -> callParameters(match)
+        NexusIntent.SMS -> smsParameters(match, full)
+        NexusIntent.EMAIL -> mapOf("to" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
         NexusIntent.REMINDER -> mapOf("task" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
+        NexusIntent.CALENDAR -> mapOf("event" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
         NexusIntent.SEARCH_WEB -> mapOf("query" to (match.groupValues.getOrNull(1)?.trim() ?: ""))
+        NexusIntent.DEVICE_SETTINGS, NexusIntent.SYSTEM_ACTION -> settingsParameters(match, full)
         else -> mapOf("raw" to full)
+    }
+
+    /** « appelle maman » / « compose le 76 12 34 56 » : numéro explicite détecté. */
+    private fun callParameters(match: MatchResult): Map<String, String> {
+        val target = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        val number = extractNumber(target)
+        return buildMap {
+            put("contact", target)
+            if (number != null) put("number", number)
+        }
+    }
+
+    /** « envoie un SMS à papa dis que j'arrive » : destinataire + corps. */
+    private fun smsParameters(match: MatchResult, full: String): Map<String, String> {
+        val captured = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        val bodySplit = Regex("""(?i)^(.*?)\s+(?:dis|disant|en\s+disant|et\s+dis|pour\s+dire)\s+(?:que\s+|qu')?(.+)$""").find(captured)
+        val recipientPart = bodySplit?.groupValues?.get(1)?.trim() ?: captured
+        val body = bodySplit?.groupValues?.get(2)?.trim().orEmpty()
+        val number = extractNumber(recipientPart)
+        return buildMap {
+            put("recipient", recipientPart)
+            if (body.isNotBlank()) put("body", body)
+            if (number != null) put("number", number)
+        }
+    }
+
+    /** Clé de réglage normalisée (wifi, bluetooth, sound...). */
+    private fun settingsParameters(match: MatchResult, full: String): Map<String, String> {
+        val captured = match.groupValues.getOrNull(1)?.lowercase().orEmpty()
+        val key = when {
+            captured.contains("wi") && captured.contains("fi") -> "wifi"
+            captured.contains("bluetooth") -> "bluetooth"
+            captured.contains("seau") -> "network"          // réseau
+            captured.contains("localisation") || captured.contains("gps") -> "location"
+            captured.contains("affichage") || captured.contains("cran") -> "display" // écran
+            captured.contains("son") || captured.contains("volume") -> "sound"
+            captured.contains("donn") -> "data"
+            captured.contains("nexus") -> "app_details"
+            else -> {
+                // SYSTEM_ACTION (« monte le volume », « active le wifi ») :
+                // détection par mots-clés dans la phrase entière.
+                val lower = full.lowercase()
+                when {
+                    lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wi fi") -> "wifi"
+                    lower.contains("bluetooth") -> "bluetooth"
+                    lower.contains("volume") -> "sound"
+                    lower.contains("donn") -> "data"
+                    else -> ""
+                }
+            }
+        }
+        return mapOf("setting" to key, "raw" to full)
+    }
+
+    /** Numéro explicite dans un texte (au moins 3 chiffres, peu de lettres). */
+    private fun extractNumber(text: String): String? {
+        val m = Regex("""(?:\+?\d[\d\s.\-]{2,}\d|\+?\d{3,})""").find(text.trim()) ?: return null
+        val raw = m.value.trim()
+        return if (raw.count { it.isDigit() } >= 3) raw else null
     }
 
     private fun resolveAppName(raw: String): String {
@@ -159,7 +292,7 @@ class IntentAnalyzer {
     }
 
     companion object {
-        /** Actions touchant la vie privée ou le réseau téléphonique. */
-        val SENSITIVE_INTENTS: Set<NexusIntent> = setOf(NexusIntent.CALL, NexusIntent.SMS)
+        // Phase H : la source unique de SENSITIVE_INTENTS vit dans NexusModels.kt
+        // (CALL, SMS, EMAIL). Le companion n'expose plus de copie locale.
     }
 }

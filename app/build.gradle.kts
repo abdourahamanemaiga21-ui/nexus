@@ -48,6 +48,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    // Icônes étendues : ondes, caméra, vision, web (écran vocal + navigation).
+    implementation("androidx.compose.material:material-icons-extended")
 
     // Sérialisation JSON de la couche IA (léger, pas de client HTTP lourd).
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

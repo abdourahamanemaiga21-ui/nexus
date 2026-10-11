@@ -128,7 +128,7 @@ class NexusBrainAITest {
         val executed = brain.executePending(pending)
 
         assertTrue(executed.isError)
-        assertTrue(executed.text.contains("pas encore implémenté", ignoreCase = true))
+        assertTrue(executed.text.contains("pas branché", ignoreCase = true))
         assertEquals(0, ai.requests.size)
     }
 }

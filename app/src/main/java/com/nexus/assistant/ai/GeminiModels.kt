@@ -11,8 +11,16 @@ import kotlinx.serialization.json.Json
  * le corps : elle transite par l'en-tête x-goog-api-key.
  */
 object GeminiJson {
-    /** ignoreUnknownKeys : l'API ajoute des champs sans casser les vieux clients. */
-    val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    /**
+     * ignoreUnknownKeys : l'API ajoute des champs sans casser les vieux clients.
+     * explicitNulls=false : les parties optionnelles (text null / inline_data
+     * de la vision) sont omises du corps JSON au lieu d'être sérialisées null.
+     */
+    val json: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
 }
 
 @Serializable
@@ -29,7 +37,17 @@ data class GeminiContent(
 )
 
 @Serializable
-data class GeminiPart(val text: String)
+data class GeminiPart(
+    val text: String? = null,
+    @SerialName("inline_data") val inlineData: GeminiInlineData? = null,
+)
+
+/** Pièce jointe image (vision du zip) : mime_type + base64. */
+@Serializable
+data class GeminiInlineData(
+    @SerialName("mime_type") val mimeType: String,
+    val data: String,
+)
 
 @Serializable
 data class GeminiGenerationConfig(

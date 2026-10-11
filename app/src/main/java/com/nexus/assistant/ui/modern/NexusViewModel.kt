@@ -1,0 +1,746 @@
+package com.nexus.assistant.ui.modern
+
+import android.content.Intent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nexus.assistant.ai.AIOrchestrator
+import com.nexus.assistant.ai.AIRequest
+import com.nexus.assistant.ai.AiResult
+import com.nexus.assistant.ai.prompts.NexusPrompts
+import com.nexus.assistant.android.AndroidActionExecutor
+import com.nexus.assistant.android.ConnectionStatus
+import com.nexus.assistant.android.NetworkStatusSource
+import com.nexus.assistant.core.ToolResult
+import com.nexus.assistant.core.agent.AgentPlanParser
+import com.nexus.assistant.core.agent.AgentRunner
+import com.nexus.assistant.core.agent.ConfirmationGate
+import com.nexus.assistant.core.local.ChatLine
+import com.nexus.assistant.core.local.ClientAction
+import com.nexus.assistant.core.local.CoreState
+import com.nexus.assistant.core.local.Locale
+import com.nexus.assistant.core.local.LocalIntent
+import com.nexus.assistant.core.local.LocalIntentEngine
+import com.nexus.assistant.core.local.MediaCommand
+import com.nexus.assistant.core.local.NexusSettings
+import com.nexus.assistant.core.local.NexusStore
+import com.nexus.assistant.core.local.Personality
+import com.nexus.assistant.core.local.VoiceMode
+import com.nexus.assistant.core.local.WeatherClient
+import com.nexus.assistant.core.local.chipLabel
+import com.nexus.assistant.core.vision.ScreenGateway
+import com.nexus.assistant.voice.SpeechEngine
+import com.nexus.assistant.voice.TTSManager
+import com.nexus.assistant.voice.VoiceChatBridge
+import com.nexus.assistant.voice.VoiceSession
+import com.nexus.assistant.voice.VoiceState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class Panel { NONE, SETTINGS, MEMORY, COMMANDS }
+
+class NexusViewModel(
+    private val ai: AIOrchestrator,
+    private val store: NexusStore,
+    private val executor: AndroidActionExecutor? = null,
+    private val screen: ScreenGateway? = null,
+    tts: TTSManager? = null,
+    speechEngine: SpeechEngine? = null,
+    /** Source d'état réseau (écran vocal). Null → considéré en ligne (tests). */
+    private val networkSource: NetworkStatusSource? = null,
+    /** Une clé du fournisseur IA est-elle configurée ? (pastille verte). */
+    private val aiConfigured: () -> Boolean = { false },
+) : ViewModel(), VoiceChatBridge {
+
+    data class UiState(
+        val settings: NexusSettings = NexusSettings(),
+        val core: CoreState = CoreState.IDLE,
+        val panel: Panel = Panel.NONE,
+        val messages: List<ChatLine> = emptyList(),
+        val memories: List<String> = emptyList(),
+        val notes: List<com.nexus.assistant.core.local.NoteItem> = emptyList(),
+        val reminders: List<com.nexus.assistant.core.local.ReminderItem> = emptyList(),
+        val busy: Boolean = false,
+        val error: String? = null,
+        val now: Long = System.currentTimeMillis(),
+        val pendingConfirmation: String? = null,
+    ) {
+        val lastMessage: ChatLine? get() = messages.lastOrNull()
+    }
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    private val _timers = MutableStateFlow<List<com.nexus.assistant.core.local.TimerItem>>(emptyList())
+    val timers: StateFlow<List<com.nexus.assistant.core.local.TimerItem>> = _timers.asStateFlow()
+
+    val voice: VoiceSession? = speechEngine?.let { engine ->
+        tts?.let { manager ->
+            VoiceSession(engine, VoiceGateTts(manager) { shouldSpeakVoiceTurn() }, this)
+        }
+    }
+
+    val voiceState: StateFlow<VoiceState> = voice?.state ?: MutableStateFlow(VoiceState.IDLE)
+    val voicePartial: StateFlow<String> = voice?.partial ?: MutableStateFlow("")
+    val voiceError: StateFlow<String?> = voice?.error ?: MutableStateFlow(null)
+
+    /** État réseau réel, branché sur la pastille de connexion de l'écran vocal. */
+    val connection: StateFlow<ConnectionStatus> =
+        networkSource?.status ?: MutableStateFlow(ConnectionStatus.ONLINE)
+
+    var onFeedback: ((String) -> Unit)? = null
+    var onTimerExpired: ((String) -> Unit)? = null
+    var onAgentProgress: ((String) -> Unit)? = null
+    var onAssistantService: ((Boolean) -> Unit)? = null
+    var onWakeWordService: ((Boolean) -> Unit)? = null
+    var onShareChat: (() -> Unit)? = null
+
+    private val confirmGate = ConfirmationGate()
+
+    init {
+        hydrate()
+        startTicker()
+    }
+
+    private fun hydrate() {
+        val snap = store.snapshot
+        _ui.update { it.copy(
+            settings = snap.settings,
+            messages = snap.messages,
+            memories = snap.memories.map { m -> m.fact },
+            notes = snap.notes,
+            reminders = snap.reminders,
+        ) }
+    }
+
+    private fun startTicker() {
+        viewModelScope.launch {
+            var routineCheck = 0
+            while (true) {
+                delay(250)
+                if (_timers.value.isNotEmpty()) {
+                    _ui.update { it.copy(now = System.currentTimeMillis()) }
+                }
+                expireTimers()
+                // Routines récurrentes : re-programmation après déclenchement
+                // (quotidien/hebdo), vérifiée toutes les ~30 secondes.
+                if (++routineCheck >= 120) {
+                    routineCheck = 0
+                    rescheduleRoutines()
+                }
+            }
+        }
+    }
+
+    /** Reprogramme les routines dont l'heure est passée : next occurrence. */
+    private fun rescheduleRoutines() {
+        val now = System.currentTimeMillis()
+        val due = store.snapshot.reminders.filter { it.routine != null && it.whenMillis <= now }
+        if (due.isEmpty()) return
+        val day = 24 * 3600 * 1000L
+        due.forEach { r ->
+            val step = when (r.routine) {
+                "daily" -> day
+                "weekly" -> 7 * day
+                else -> day
+            }
+            var next = r.whenMillis + step
+            while (next <= now) next += step
+            executor?.scheduleReminder(next, "Nexus", "Routine : ${r.text}")
+            store.updateReminder(r.copy(whenMillis = next, notified = false))
+        }
+        _ui.update { it.copy(reminders = store.snapshot.reminders) }
+    }
+
+    override fun onCleared() {
+        voice?.release()
+        super.onCleared()
+    }
+
+    fun setPanel(p: Panel) = _ui.update { it.copy(panel = p) }
+    fun completeOnboarding(name: String) {
+        val u = store.snapshot.settings.copy(userName = name.trim(), onboarded = true)
+        store.updateSettings(u)
+        _ui.update { it.copy(settings = u) }
+    }
+    fun patchSettings(f: (NexusSettings) -> NexusSettings) {
+        val u = f(store.snapshot.settings)
+        store.updateSettings(u)
+        _ui.update { it.copy(settings = u) }
+    }
+    fun setLocale(l: Locale) = patchSettings { it.copy(locale = l) }
+    fun setPersonality(p: Personality) = patchSettings { it.copy(personality = p) }
+    fun setVoiceMode(v: VoiceMode) = patchSettings { it.copy(voiceMode = v) }
+    fun setUserName(name: String) = patchSettings { it.copy(userName = name) }
+    fun setAssistantActive(on: Boolean) {
+        patchSettings { it.copy(assistantActive = on) }
+        onAssistantService?.invoke(on)
+    }
+
+    /** Activation vocale (wake word) : démarre/arrête le service d'écoute. */
+    fun setWakeWord(on: Boolean) {
+        patchSettings { it.copy(wakeWord = on) }
+        onWakeWordService?.invoke(on)
+    }
+
+    /** Basculement intelligent en ligne/hors ligne. */
+    fun setSmartOffline(on: Boolean) = patchSettings { it.copy(smartOffline = on) }
+
+    /** Rafraîchit l'état réseau à la demande (icône de l'écran vocal). */
+    fun refreshConnection() = networkSource?.refresh()
+
+    /** Une clé du fournisseur IA est-elle configurée ? (pastille verte). */
+    fun isAiConfigured(): Boolean = aiConfigured()
+
+    /**
+     * Arrête tout ce qui est en cours : écoute du micro, synthèse vocale et
+     * indicateur d'occupation. Branché sur le bouton STOP de l'écran vocal.
+     */
+    fun stopAll() {
+        runCatching { voice?.cancel() }
+        runCatching { directTts?.stop() }
+        _ui.update { it.copy(busy = false, core = CoreState.IDLE) }
+    }
+
+    /** Personnalisation de l'orbe : style + teinte. */
+    fun setOrbStyle(style: Int) = patchSettings { it.copy(orbStyle = style.coerceIn(0, 3)) }
+    fun setOrbTheme(theme: Int) = patchSettings { it.copy(orbTheme = theme.coerceIn(0, OrbTheme.list.size - 1)) }
+    fun clearChat() {
+        store.clearMessages()
+        _ui.update { it.copy(messages = emptyList()) }
+    }
+    fun clearMemories() {
+        store.clearMemories()
+        _ui.update { it.copy(memories = emptyList()) }
+    }
+    fun deleteMemory(id: String) {
+        store.deleteMemory(id)
+        _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
+    }
+    fun deleteNote(id: String) {
+        store.deleteNote(id)
+        _ui.update { it.copy(notes = store.snapshot.notes) }
+    }
+    fun deleteReminder(id: String) {
+        store.deleteReminder(id)
+        _ui.update { it.copy(reminders = store.snapshot.reminders) }
+    }
+
+    fun send(raw: String, fromVoice: Boolean = false, imageBase64: String? = null) {
+        val text = raw.trim()
+        if (text.isEmpty() && imageBase64 == null) return
+        if (_ui.value.busy) return
+        val locale = store.snapshot.settings.locale
+        val userLine = ChatLine(
+            id = NexusStore.uuid(),
+            fromUser = true,
+            text = text.ifEmpty { if (locale == Locale.FR) "Que vois-tu ?" else "What do you see?" },
+            imageDataBase64 = imageBase64,
+        )
+        store.addMessage(userLine)
+        _ui.update { it.copy(messages = store.snapshot.messages, error = null) }
+
+        val local = if (text.isNotEmpty() && imageBase64 == null) LocalIntentEngine.match(text, locale) else null
+        when (local) {
+            is LocalIntent.Stop -> {
+                voice?.cancel()
+                addAssistant(if (locale == Locale.FR) "J'arrête." else "Stopped.", fromVoice)
+                return
+            }
+            is LocalIntent.Weather -> runWeather(local.location, fromVoice)
+            is LocalIntent.Reply -> {
+                if (local.actions.isNotEmpty()) setCore(CoreState.EXECUTING)
+                applyActions(local.actions)
+                addAssistant(local.text, fromVoice, local.actions)
+                setCore(CoreState.IDLE)
+            }
+            is LocalIntent.OpenApp -> runTool(fromVoice) { executor?.launchApp(local.name) ?: toolUnavailable() }
+            is LocalIntent.MediaControl -> runTool(fromVoice) { executor?.mediaCommand(local.command) ?: toolUnavailable() }
+            is LocalIntent.CalendarEvent -> runCalendar(local, fromVoice)
+            is LocalIntent.ReadScreen -> readScreen(fromVoice)
+            is LocalIntent.TapOn -> runScreenAction(fromVoice) { screen?.tapOn(local.label) == true }
+            is LocalIntent.GlobalAction -> runScreenAction(fromVoice) { screen?.globalAction(local.kind) == true }
+            is LocalIntent.AgentRun -> runAgent(local.goal, fromVoice)
+            null -> runCloud(userLine.text, fromVoice, imageBase64)
+        }
+    }
+
+    private fun toolUnavailable() = ToolResult.Unavailable(
+        if (store.snapshot.settings.locale == Locale.FR) "Cette action n'est pas disponible sur cet appareil."
+        else "This action isn't available on this device.",
+    )
+
+    private fun toolMessage(result: ToolResult) = when (result) {
+        is ToolResult.Success -> result.message
+        is ToolResult.Unavailable -> result.reason
+        is ToolResult.PermissionRequired -> result.message
+        is ToolResult.NotFound -> result.message
+        is ToolResult.InvalidInput -> result.message
+        is ToolResult.Cancelled -> result.message
+        is ToolResult.Failure -> result.message
+    }
+
+    private fun runTool(fromVoice: Boolean, block: () -> ToolResult) {
+        setCore(CoreState.EXECUTING)
+        val result = try { block() } catch (_: Exception) { toolUnavailable() }
+        addAssistant(toolMessage(result), fromVoice)
+        setCore(CoreState.IDLE)
+    }
+
+    private fun runWeather(location: String, fromVoice: Boolean) {
+        setCore(CoreState.THINKING)
+        viewModelScope.launch {
+            val locale = store.snapshot.settings.locale
+            val reply = try {
+                val report = WeatherClient.fetch(location)
+                WeatherClient.format(report, locale)
+            } catch (_: CancellationException) {
+                setCore(CoreState.IDLE)
+                return@launch
+            } catch (_: Exception) {
+                if (locale == Locale.FR) "Je n'ai pas trouvé la météo pour « $location »."
+                else "I couldn't find the weather for \"$location\"."
+            }
+            addAssistant(reply, fromVoice)
+            setCore(CoreState.IDLE)
+        }
+    }
+
+    private fun runCloud(text: String, fromVoice: Boolean, imageBase64: String? = null) {
+        val settings = store.snapshot.settings
+        setCore(CoreState.THINKING)
+        _ui.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            val request = AIRequest(
+                userMessage = text,
+                history = store.snapshot.messages.takeLast(16).map {
+                    AIRequest.Turn(fromUser = it.fromUser, text = it.text)
+                },
+                nexusStateLabel = CoreState.THINKING.name,
+                systemPrompt = NexusPrompts.buildSystemPrompt(
+                    locale = if (settings.locale == Locale.FR) "fr" else "en",
+                    personality = settings.personality.name.lowercase(),
+                    userName = settings.userName,
+                    memories = store.snapshot.memories.map { it.fact },
+                    nowLocal = nowLabel(),
+                    screenContext = screenContextForPrompt(maxChars = 400),
+                ) + (if (isProfessor(text)) "\n\n[Votre utilisateur est en mode professeur : répondez comme un professeur patient et clair, adapté au niveau de l'élève.]" else ""),
+                imageBase64 = imageBase64,
+                imageMime = if (imageBase64 != null) "image/jpeg" else null,
+            )
+            val result = try { ai.complete(request) } catch (e: CancellationException) { throw e } catch (_: Exception) { AiResult.failure(com.nexus.assistant.ai.AIError.UNKNOWN, "nexus") }
+            when (result) {
+                is AiResult.Success -> {
+                    val raw = result.reply.text
+                    val dir = Regex("\\[MEMORISE:\\s*(.+?)\\]", RegexOption.IGNORE_CASE)
+                    val facts = dir.findAll(raw).map { it.groupValues[1].trim() }.filter { it.length > 2 }.toList()
+                    val cleaned = dir.replace(raw, "").trim()
+                    facts.forEach { fact ->
+                        store.addMemory(fact)
+                        _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
+                    }
+                    addAssistant(cleaned.ifBlank { raw }, fromVoice)
+                }
+                is AiResult.Failure -> {
+                    val fb = result.error == com.nexus.assistant.ai.AIError.MISSING_KEY || result.error == com.nexus.assistant.ai.AIError.AUTH
+                    when {
+                        fb -> addAssistant(
+                            if (store.snapshot.settings.locale == Locale.FR)
+                                "Ajoute ta clé API dans Réglages pour l'IA en ligne. En attendant, je réponds en local : heure, minuteur, rappels, apps, calcul."
+                            else "Add your API key in Settings for online AI. Meanwhile I work locally: time, timers, reminders, apps, math.",
+                            fromVoice,
+                        )
+
+                        // Basculement intelligent : réseau coupé → réponse locale honnête.
+                        store.snapshot.settings.smartOffline -> addAssistant(
+                            if (store.snapshot.settings.locale == Locale.FR)
+                                "Pas de connexion. Mode hors ligne : je peux toujours donner l'heure, lancer un minuteur ou un rappel, ouvrir une application, calculer ou contrôler la musique."
+                            else "No connection. Offline mode: I can still tell the time, start a timer or reminder, open an app, calculate or control music.",
+                            fromVoice,
+                        )
+
+                        else -> addAssistant(result.error.userMessage, fromVoice)
+                    }
+                }
+            }
+            _ui.update { it.copy(busy = false) }
+            setCore(CoreState.IDLE)
+        }
+    }
+
+    private fun runCalendar(event: LocalIntent.CalendarEvent, fromVoice: Boolean) {
+        setCore(CoreState.EXECUTING)
+        val locale = store.snapshot.settings.locale
+        val result = try { executor?.calendarEvent(event.startMillis, event.endMillis, event.title) ?: toolUnavailable() } catch (_: Exception) { toolUnavailable() }
+        if (result is ToolResult.Success) {
+            addAssistant(result.message, fromVoice)
+        } else {
+            val iso = java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(event.startMillis))
+            val url = LocalIntentEngine.calendarEventUrl(event.title, iso)
+            addAssistant(
+                if (locale == Locale.FR) "J'ouvre l'événement « ${event.title} » dans Google Calendar."
+                else "Opening a \"${event.title}\" event in Google Calendar.",
+                fromVoice,
+                listOf(ClientAction.Open(url, "Calendar · ${event.title}")),
+            )
+        }
+        setCore(CoreState.IDLE)
+    }
+
+    private fun readScreen(fromVoice: Boolean) {
+        setCore(CoreState.THINKING)
+        val locale = store.snapshot.settings.locale
+        when {
+            screen == null || !screen.isAvailable() -> addAssistant(
+                if (locale == Locale.FR) "Je ne peux pas lire l'écran : active l'accessibilité Nexus dans Réglages → Accessibilité."
+                else "I can't read the screen: enable Nexus accessibility in Settings → Accessibility.",
+                fromVoice,
+            )
+            else -> {
+                val app = screen.currentAppName()
+                val text = screen.readScreenText()
+                if (text.isNullOrBlank()) {
+                    addAssistant(if (locale == Locale.FR) "L'écran actuel n'expose pas de texte lisible." else "The current screen exposes no readable text.", fromVoice)
+                } else {
+                    val header = app?.let { if (locale == Locale.FR) "Écran — $it :" else "Screen — $it:" } ?: if (locale == Locale.FR) "Écran :" else "Screen:"
+                    addAssistant("$header\n$text", fromVoice)
+                }
+            }
+        }
+        setCore(CoreState.IDLE)
+    }
+
+    private fun runScreenAction(fromVoice: Boolean, block: () -> Boolean) {
+        setCore(CoreState.EXECUTING)
+        val locale = store.snapshot.settings.locale
+        val ok = try { block() } catch (_: Exception) { false }
+        addAssistant(
+            when {
+                ok -> if (locale == Locale.FR) "C'est fait." else "Done."
+                else -> if (locale == Locale.FR) "Impossible : le service d'accessibilité Nexus doit être actif." else "Can't: the Nexus accessibility service must be enabled."
+            },
+            fromVoice,
+        )
+        setCore(CoreState.IDLE)
+    }
+
+    private fun screenContextForPrompt(maxChars: Int = 400): String {
+        val g = screen ?: return ""
+        if (!g.isAvailable()) return ""
+        val app = g.currentAppName()
+        val text = g.readScreenText(maxChars) ?: return ""
+        val header = app?.let { "[$it] " }.orEmpty()
+        return (header + text).take(maxChars + 100)
+    }
+
+    private fun nowLabel(): String {
+        val s = store.snapshot.settings
+        val fmt = java.text.SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", if (s.locale == Locale.FR) java.util.Locale.FRENCH else java.util.Locale.US)
+        return fmt.format(java.util.Date())
+    }
+
+    private fun isProfessor(text: String) = LocalIntentEngine.isProfessorMode(text)
+
+    private fun runAgent(goal: String, fromVoice: Boolean) {
+        val s = store.snapshot.settings
+        val fr = s.locale == Locale.FR
+        setCore(CoreState.THINKING)
+        _ui.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val request = AIRequest(
+                    userMessage = goal,
+                    history = store.snapshot.messages.takeLast(10).map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
+                    nexusStateLabel = CoreState.EXECUTING.name,
+                    systemPrompt = NexusPrompts.agentPrompt(
+                        goal = goal,
+                        locale = if (fr) "fr" else "en",
+                        userName = s.userName,
+                        memories = store.snapshot.memories.map { it.fact },
+                        nowLocal = nowLabel(),
+                        screenContext = screenContextForPrompt(),
+                    ),
+                )
+                val result = try { ai.complete(request) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                val plan = (result as? AiResult.Success)?.let { AgentPlanParser.parse(it.reply.text) }
+                when {
+                    plan == null -> {
+                        val text = (result as? AiResult.Success)?.reply?.text ?: if (fr) "Je n'ai pas réussi à planifier cette mission." else "I couldn't plan this mission."
+                        addAssistant(text, fromVoice)
+                    }
+                    plan.steps.isEmpty() -> addAssistant(plan.reply.ifBlank { if (fr) "Aucune action nécessaire." else "No action needed." }, fromVoice)
+                    else -> {
+                        addAssistant(if (fr) "🤖 Agent — mission : ${plan.goal} (${plan.steps.size} étapes)." else "🤖 Agent — mission: ${plan.goal} (${plan.steps.size} steps).", fromVoice)
+                        val runner = AgentRunner(
+                            tools = buildAgentTools(),
+                            confirm = { description ->
+                                _ui.update { it.copy(pendingConfirmation = description) }
+                                val accepted = confirmGate.await()
+                                _ui.update { it.copy(pendingConfirmation = null) }
+                                accepted
+                            },
+                        )
+                        val report = runner.run(plan) { step ->
+                            when {
+                                step == null -> Unit
+                                step.message.isEmpty() && !step.skipped && !step.ok -> {
+                                    addAssistant("▶ ${step.index}/${step.total} · ${step.tool}", fromVoice = false)
+                                    onAgentProgress?.invoke("▶ ${step.index}/${step.total} · ${step.tool}")
+                                }
+                                else -> {
+                                    val icon = if (step.ok) "✓" else if (step.skipped) "⛔" else "✗"
+                                    val line = "$icon ${step.index}/${step.total} · ${step.message}"
+                                    addAssistant(line, fromVoice = false)
+                                    onAgentProgress?.invoke(line)
+                                }
+                            }
+                        }
+                        addAssistant(plan.reply.ifBlank { report.summary(fr) }, fromVoice)
+                    }
+                }
+            } finally {
+                _ui.update { it.copy(busy = false, pendingConfirmation = null) }
+                setCore(CoreState.IDLE)
+            }
+        }
+    }
+
+    private fun buildAgentTools(): Map<String, AgentRunner.AgentTool> {
+        val exec = executor
+        val scr = screen
+        val fr = store.snapshot.settings.locale == Locale.FR
+        fun unavailable() = toolUnavailable()
+        fun screenDown() = ToolResult.Unavailable(if (fr) "Accessibilité inactive : active-la dans Réglages → Accessibilité." else "Accessibility disabled: enable it in Settings → Accessibility.")
+        fun numberIn(arg: String) = Regex("(\\+?\\d[\\d\\s().-]{6,}\\d)").find(arg)?.value?.trim() ?: arg.trim()
+        return mapOf(
+            "open_app" to AgentRunner.AgentTool { arg -> exec?.launchApp(arg) ?: unavailable() },
+            "open_url" to AgentRunner.AgentTool { arg -> exec?.open(arg) ?: unavailable() },
+            "search" to AgentRunner.AgentTool { arg -> exec?.open(LocalIntentEngine.googleSearchUrl(arg)) ?: unavailable() },
+            "youtube" to AgentRunner.AgentTool { arg -> exec?.open(LocalIntentEngine.youtubeSearchUrl(arg)) ?: unavailable() },
+            "call" to AgentRunner.AgentTool { arg -> exec?.call(numberIn(arg)) ?: unavailable() },
+            "sms" to AgentRunner.AgentTool { arg ->
+                val parts = arg.split('|', limit = 2)
+                exec?.sms(numberIn(parts[0]), parts.getOrNull(1)?.trim()) ?: unavailable()
+            },
+            "email" to AgentRunner.AgentTool { arg ->
+                val parts = arg.split('|').map { it.trim() }
+                if (parts.size >= 3) {
+                    exec?.email(parts[0], parts[1], parts.drop(2).joinToString(" | ")) ?: unavailable()
+                } else ToolResult.InvalidInput("Format attendu : destinataire | sujet | corps")
+            },
+            "calendar" to AgentRunner.AgentTool { arg ->
+                val parts = arg.split('|').map { it.trim() }
+                val title = parts.getOrNull(0).orEmpty().ifEmpty { "Événement" }
+                val start = parts.getOrNull(1)?.let { raw -> parseAgentDate(raw) ?: parseAgentWhen(raw) } ?: (System.currentTimeMillis() + 3600_000L)
+                exec?.calendarEvent(start, start + 3600_000L, title) ?: unavailable()
+            },
+            "reminder" to AgentRunner.AgentTool { arg ->
+                val parts = arg.split('|', limit = 2)
+                val text = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "Rappel" }
+                val whenMillis = parts.getOrNull(1)?.let { parseAgentWhen(it) } ?: (System.currentTimeMillis() + 300_000L)
+                store.addReminder(text, whenMillis)
+                _ui.update { it.copy(reminders = store.snapshot.reminders) }
+                exec?.scheduleReminder(whenMillis, "Nexus", "Rappel : $text") ?: unavailable()
+            },
+            "memory" to AgentRunner.AgentTool { arg ->
+                if (arg.isBlank()) ToolResult.InvalidInput("Fait vide.")
+                else {
+                    store.addMemory(arg.trim())
+                    _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
+                    ToolResult.Success(if (fr) "Mémorisé." else "Remembered.")
+                }
+            },
+            "note" to AgentRunner.AgentTool { arg ->
+                val parts = arg.split('|').map { it.trim() }
+                val title = parts.getOrNull(0).orEmpty()
+                val body = parts.getOrNull(1) ?: title
+                store.addNote(title.ifEmpty { body.take(48) }, body)
+                _ui.update { it.copy(notes = store.snapshot.notes) }
+                ToolResult.Success(if (fr) "Note enregistrée." else "Note saved.")
+            },
+            "read_screen" to AgentRunner.AgentTool { _ ->
+                if (scr == null || !scr.isAvailable()) screenDown()
+                else scr.readScreenText()?.let { ToolResult.Success(it) } ?: ToolResult.Failure("Écran illisible.")
+            },
+            "tap" to AgentRunner.AgentTool { arg ->
+                if (scr?.isAvailable() == true && scr.tapOn(arg)) ToolResult.Success("Élément touché.")
+                else ToolResult.Failure("Élément introuvable (accessibilité inactive ?).")
+            },
+            "scroll" to AgentRunner.AgentTool { arg ->
+                if (scr?.isAvailable() == true && scr.scroll(forward = !arg.contains("up", true))) ToolResult.Success("Écran défilé.")
+                else ToolResult.Failure("Défilement impossible (accessibilité inactive ?).")
+            },
+            "back" to AgentRunner.AgentTool { _ ->
+                if (scr?.globalAction(com.nexus.assistant.core.vision.ScreenAction.BACK) == true) ToolResult.Success("Retour.")
+                else ToolResult.Failure("Impossible (accessibilité inactive ?).")
+            },
+            "home" to AgentRunner.AgentTool { _ ->
+                if (scr?.globalAction(com.nexus.assistant.core.vision.ScreenAction.HOME) == true) ToolResult.Success("Accueil.")
+                else ToolResult.Failure("Impossible (accessibilité inactive ?).")
+            },
+            "recents" to AgentRunner.AgentTool { _ ->
+                if (scr?.globalAction(com.nexus.assistant.core.vision.ScreenAction.RECENTS) == true) ToolResult.Success("Récents.")
+                else ToolResult.Failure("Impossible (accessibilité inactive ?).")
+            },
+            "media_play" to AgentRunner.AgentTool { _ -> exec?.mediaCommand(MediaCommand.PLAY) ?: unavailable() },
+            "media_pause" to AgentRunner.AgentTool { _ -> exec?.mediaCommand(MediaCommand.PAUSE) ?: unavailable() },
+            "media_next" to AgentRunner.AgentTool { _ -> exec?.mediaCommand(MediaCommand.NEXT) ?: unavailable() },
+            "media_previous" to AgentRunner.AgentTool { _ -> exec?.mediaCommand(MediaCommand.PREVIOUS) ?: unavailable() },
+            "weather" to AgentRunner.AgentTool { arg ->
+                try {
+                    val report = WeatherClient.fetch(arg.ifBlank { "Paris" })
+                    ToolResult.Success(WeatherClient.format(report, store.snapshot.settings.locale))
+                } catch (_: Exception) { ToolResult.Failure("Météo introuvable pour cette ville.") }
+            },
+            "open_settings" to AgentRunner.AgentTool { arg -> exec?.openSettings(arg.trim()) ?: unavailable() },
+        )
+    }
+
+    private fun parseAgentDate(raw: String): Long? = try { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).parse(raw)?.time } catch (_: Exception) { null }
+    private fun parseAgentWhen(raw: String): Long {
+        val now = System.currentTimeMillis()
+        Regex("dans\\s+(\\d+)\\s*(min|h|heure|heures|s)\\b", RegexOption.IGNORE_CASE).find(raw)?.let { m ->
+            val n = m.groupValues[1].toLong()
+            val unit = m.groupValues[2].lowercase()
+            val multiplier = when { unit.startsWith("h") -> 3600_000L; unit == "s" -> 1000L; else -> 60_000L }
+            return now + n * multiplier
+        }
+        Regex("(\\d{1,2})\\s*(?::|h)\\s*(\\d{2})?").find(raw)?.let { m ->
+            val h = m.groupValues[1].toInt()
+            val min = m.groupValues[2].takeIf { it.isNotEmpty() }?.toInt() ?: 0
+            if (h in 0..23 && min in 0..59) {
+                val cal = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, h); set(java.util.Calendar.MINUTE, min); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }
+                if (cal.timeInMillis <= now) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                return cal.timeInMillis
+            }
+        }
+        return now + 300_000L
+    }
+
+    private fun addAssistant(text: String, fromVoice: Boolean, actions: List<ClientAction> = emptyList()) {
+        val locale = store.snapshot.settings.locale
+        val chips = actions.map { it.chipLabel(locale) }
+        val line = ChatLine(id = NexusStore.uuid(), fromUser = false, text = text, actionLabels = chips)
+        store.addMessage(line)
+        _ui.update { it.copy(messages = store.snapshot.messages) }
+        maybeSpeak(text, fromVoice)
+    }
+
+    private fun shouldSpeakVoiceTurn() = store.snapshot.settings.voiceMode == VoiceMode.VOICE || store.snapshot.settings.voiceMode == VoiceMode.ALWAYS
+    private fun shouldSpeakTextTurn() = store.snapshot.settings.voiceMode == VoiceMode.ALWAYS
+    private fun maybeSpeak(text: String, fromVoice: Boolean) {
+        if (fromVoice || text.isBlank()) return
+        if (!shouldSpeakTextTurn()) return
+        directTts?.speak(text)
+    }
+
+    private fun applyActions(actions: List<ClientAction>) {
+        for (action in actions) {
+            when (action) {
+                is ClientAction.Timer -> startTimer(action.seconds, action.label)
+                is ClientAction.Reminder -> {
+                    store.addReminder(action.text, action.whenMillis)
+                    _ui.update { it.copy(reminders = store.snapshot.reminders) }
+                    executor?.scheduleReminder(action.whenMillis, "Nexus", "Rappel : ${action.text}")
+                    feedback(if (store.snapshot.settings.locale == Locale.FR) "Rappel créé" else "Reminder set")
+                }
+                is ClientAction.Routine -> {
+                    store.addReminder(action.text, action.whenMillis, routine = action.repeat)
+                    _ui.update { it.copy(reminders = store.snapshot.reminders) }
+                    executor?.scheduleReminder(action.whenMillis, "Nexus", "Routine : ${action.text}")
+                    feedback(if (store.snapshot.settings.locale == Locale.FR) "Routine créée" else "Routine set")
+                }
+                is ClientAction.Memory -> {
+                    store.addMemory(action.fact)
+                    _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
+                    feedback(if (store.snapshot.settings.locale == Locale.FR) "Mémorisé" else "Remembered")
+                }
+                is ClientAction.Note -> {
+                    store.addNote(action.title, action.body)
+                    _ui.update { it.copy(notes = store.snapshot.notes) }
+                    feedback(if (store.snapshot.settings.locale == Locale.FR) "Note enregistrée" else "Note saved")
+                }
+                is ClientAction.Open -> executor?.open(action.url)
+                is ClientAction.Youtube -> executor?.open(action.url)
+                is ClientAction.Search -> executor?.open(action.url)
+                is ClientAction.Call -> executor?.call(action.number)
+                is ClientAction.Sms -> executor?.sms(action.number, action.body)
+            }
+        }
+    }
+
+    private fun startTimer(seconds: Int, label: String) {
+        val item = com.nexus.assistant.core.local.TimerItem(id = NexusStore.uuid(), label = label, endsAt = System.currentTimeMillis() + seconds * 1000L)
+        _timers.update { it + item }
+        feedback(if (store.snapshot.settings.locale == Locale.FR) "Minuteur lancé" else "Timer started")
+    }
+
+    private fun expireTimers() {
+        val now = System.currentTimeMillis()
+        val expired = _timers.value.filter { it.endsAt <= now }
+        if (expired.isEmpty()) return
+        _timers.update { list -> list.filterNot { it.endsAt <= now } }
+        expired.forEach {
+            feedback(if (store.snapshot.settings.locale == Locale.FR) "Votre minuteur « ${it.label} » est terminé." else "Your timer « ${it.label} » is done.")
+            onTimerExpired?.invoke(it.label)
+        }
+    }
+
+    private fun feedback(message: String) = onFeedback?.invoke(message)
+    private fun setCore(state: CoreState) = _ui.update { it.copy(core = state) }
+
+    private val directTts: TTSManager? = tts
+
+    private var voiceCallback: ((Boolean) -> Unit)? = null
+    private var voiceReply: String? = null
+    private var voiceLastError: String? = null
+
+    override val lastAssistantText: String? get() = voiceReply
+    override val lastError: String? get() = voiceLastError
+
+    override fun submit(text: String, callback: (Boolean) -> Unit) {
+        voiceCallback = callback
+        voiceReply = null
+        voiceLastError = null
+        setCore(CoreState.THINKING)
+        send(text, fromVoice = true)
+        viewModelScope.launch {
+            while (_ui.value.busy || _ui.value.core != CoreState.IDLE) delay(60)
+            val last = store.snapshot.messages.lastOrNull { !it.fromUser }
+            val ok = last != null
+            if (ok) { voiceReply = last.text } else voiceLastError = store.snapshot.messages.lastOrNull()?.text
+            val cb = voiceCallback
+            voiceCallback = null
+            cb?.invoke(ok)
+        }
+    }
+
+    fun confirmPending(accepted: Boolean) = confirmGate.resolve(accepted)
+    fun shareChat() = onShareChat?.invoke()
+}
+
+private class VoiceGateTts(private val delegate: TTSManager, private val allowed: () -> Boolean) : TTSManager {
+    override val isReady: Boolean get() = delegate.isReady
+    override fun speak(text: String): Boolean = if (allowed()) delegate.speak(text) else false
+    override fun stop() = delegate.stop()
+    override fun isSpeaking(): Boolean = delegate.isSpeaking()
+    override var onFinished: (() -> Unit)?
+        get() = delegate.onFinished
+        set(value) { delegate.onFinished = value }
+    override fun release() = delegate.release()
+}

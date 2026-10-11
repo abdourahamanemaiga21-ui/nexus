@@ -117,11 +117,12 @@ class NexusBrainTest {
         assertTrue(pending.requiresConfirmation)
 
         // Refus : le ViewModel n'appelle pas executePending → aucune exécution.
-        // Acceptation : le cerveau exécute l'outil, qui se déclare indisponible.
+        // Acceptation : le cerveau exécute l'outil, qui (sans gateway Android en
+        // tests JVM) se signale honnêtement indisponible plutôt que de simuler.
         val executed = brain.executePending(pending)
         assertTrue(executed.isError)
         assertTrue(
-            executed.text.contains("pas encore implémenté", ignoreCase = true),
+            executed.text.contains("pas branché", ignoreCase = true),
             "l'outil indisponible doit le signaler honnêtement, obtenu : ${executed.text}",
         )
     }

@@ -1,0 +1,508 @@
+package com.nexus.assistant.ui.modern
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nexus.assistant.core.local.Locale
+import com.nexus.assistant.core.local.MemoryFact
+import com.nexus.assistant.core.local.NoteItem
+import com.nexus.assistant.core.local.Personality
+import com.nexus.assistant.core.local.ReminderItem
+import com.nexus.assistant.core.local.VoiceMode
+
+/** En-tête commun des panneaux (zip : header + bouton fermer). */
+@Composable
+private fun PanelHeader(title: String, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = NexusDesign.TitleStyle)
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clickable { onClose() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("✕", color = NexusDesign.Fog, fontSize = 16.sp)
+        }
+    }
+}
+
+/** Segment control du zip (Segment<T>) : options dans une boîte ink. */
+@Composable
+private fun <T> Segment(
+    value: T,
+    options: List<Pair<T, String>>,
+    onChange: (T) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NexusDesign.Ink, NexusDesign.ShapeSmall)
+            .border(1.dp, NexusDesign.HairlineStrong, NexusDesign.ShapeSmall)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEach { (opt, label) ->
+            val selected = opt == value
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .background(
+                        if (selected) NexusDesign.Raised else androidx.compose.ui.graphics.Color.Transparent,
+                        RoundedCornerShape(6.dp),
+                    )
+                    .clickable { onChange(opt) }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (selected) NexusDesign.Fg else NexusDesign.Fog,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldLabel(text: String) {
+    Text(text, style = NexusDesign.SectionStyle)
+}
+
+/* -------------------------------------------------------------------------- */
+/* Réglages (zip : settings-panel.tsx)                                         */
+/* -------------------------------------------------------------------------- */
+
+@Composable
+fun SettingsPanel(
+    strings: NexusCopy,
+    locale: Locale,
+    userName: String,
+    voiceMode: VoiceMode,
+    personality: Personality,
+    assistantActive: Boolean,
+    onAssistantActive: (Boolean) -> Unit,
+    onName: (String) -> Unit,
+    onLocale: (Locale) -> Unit,
+    onVoiceMode: (VoiceMode) -> Unit,
+    onPersonality: (Personality) -> Unit,
+    onClearChat: () -> Unit,
+    onClearMemory: () -> Unit,
+    onSaveChat: () -> Unit,
+    wakeWord: Boolean,
+    onWakeWord: (Boolean) -> Unit,
+    smartOffline: Boolean,
+    onSmartOffline: (Boolean) -> Unit,
+    orbStyle: Int,
+    onOrbStyle: (Int) -> Unit,
+    orbTheme: Int,
+    onOrbTheme: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexusDesign.Panel),
+    ) {
+        PanelHeader(strings.settings, onClose)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FieldLabel(strings.settingsName)
+                androidx.compose.material3.TextField(
+                    value = userName,
+                    onValueChange = onName,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = NexusDesign.ShapeInput,
+                    colors = fieldColors(),
+                )
+            }
+
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FieldLabel(strings.settingsLang)
+                Segment(
+                    value = locale,
+                    options = listOf(Locale.FR to "Français", Locale.EN to "English"),
+                    onChange = onLocale,
+                )
+            }
+
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FieldLabel(strings.settingsVoice)
+                Segment(
+                    value = voiceMode,
+                    options = listOf(
+                        VoiceMode.NEVER to strings.voiceNever,
+                        VoiceMode.VOICE to strings.voiceOnMic,
+                        VoiceMode.ALWAYS to strings.voiceAlways,
+                    ),
+                    onChange = onVoiceMode,
+                )
+            }
+
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FieldLabel(strings.settingsPersona)
+                Segment(
+                    value = personality,
+                    options = listOf(
+                        Personality.PRECISE to personalityLabel(locale, Personality.PRECISE),
+                        Personality.FRIENDLY to personalityLabel(locale, Personality.FRIENDLY),
+                        Personality.CONCISE to personalityLabel(locale, Personality.CONCISE),
+                    ),
+                    onChange = onPersonality,
+                )
+            }
+
+            // --- Système & permissions (phases étendues) ------------------------
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FieldLabel(if (locale == Locale.FR) "Système & permissions" else "System & permissions")
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (locale == Locale.FR) "Assistant actif en arrière-plan" else "Background assistant",
+                            fontSize = 13.sp,
+                            color = NexusDesign.Fg,
+                        )
+                        Text(
+                            if (locale == Locale.FR) "Rappels, minuteurs et agent restent actifs"
+                            else "Reminders, timers and agent stay active",
+                            fontSize = 11.sp,
+                            color = NexusDesign.Dim,
+                        )
+                    }
+                    Switch(checked = assistantActive, onCheckedChange = onAssistantActive)
+                }
+
+                // Activation vocale (wake word).
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (locale == Locale.FR) "Activation vocale (« Nexus »)" else "Voice wake word (“Nexus”)",
+                            fontSize = 13.sp,
+                            color = NexusDesign.Fg,
+                        )
+                        Text(
+                            if (locale == Locale.FR) "Dis « Nexus » depuis n'importe quelle application"
+                            else "Say “Nexus” from any app",
+                            fontSize = 11.sp,
+                            color = NexusDesign.Dim,
+                        )
+                    }
+                    Switch(checked = wakeWord, onCheckedChange = onWakeWord)
+                }
+
+                // Basculement intelligent en ligne/hors ligne.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (locale == Locale.FR) "Basculement intelligent hors ligne" else "Smart offline fallback",
+                            fontSize = 13.sp,
+                            color = NexusDesign.Fg,
+                        )
+                        Text(
+                            if (locale == Locale.FR) "Réponses locales quand Internet est coupé"
+                            else "Local answers when the network is down",
+                            fontSize = 11.sp,
+                            color = NexusDesign.Dim,
+                        )
+                    }
+                    Switch(checked = smartOffline, onCheckedChange = onSmartOffline)
+                }
+
+                PanelAction(if (locale == Locale.FR) "Accessibilité (lecture d'écran)" else "Accessibility (screen reading)") {
+                    try {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+
+                PanelAction(if (locale == Locale.FR) "Notifications système" else "System notifications") {
+                    try {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    } catch (_: Exception) {
+                        try {
+                            context.startActivity(
+                                Intent(Settings.ACTION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+
+            OrbStylePanel(
+                style = orbStyle,
+                theme = orbTheme,
+                onStyle = onOrbStyle,
+                onTheme = onOrbTheme,
+            )
+
+            PanelAction(if (locale == Locale.FR) "💾 Sauvegarder la conversation (txt)" else "💾 Save conversation (txt)") { onSaveChat() }
+            PanelAction(strings.clearChat) { onClearChat() }
+            PanelAction(strings.clearMemory) { onClearMemory() }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun PanelAction(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+            .border(1.dp, NexusDesign.HairlineStrong, RoundedCornerShape(12.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = NexusDesign.Fg, fontSize = 14.sp)
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Mémoire (zip : memory-panel.tsx)                                            */
+/* -------------------------------------------------------------------------- */
+
+@Composable
+private fun Section(
+    title: String,
+    empty: String,
+    count: Int,
+    rows: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = NexusDesign.SectionStyle)
+            Spacer(Modifier.width(8.dp))
+            Text("$count", style = NexusDesign.MonoChip.copy(color = NexusDesign.Dim))
+        }
+        if (count == 0) {
+            Text(empty, fontSize = 13.sp, color = NexusDesign.Dim)
+        } else {
+            rows()
+        }
+    }
+}
+
+@Composable
+private fun RowItem(title: String, meta: String?, onDelete: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, color = NexusDesign.Fg)
+            if (meta != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    meta,
+                    fontSize = 11.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    color = NexusDesign.Dim,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clickable { onDelete() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("🗑", fontSize = 13.sp, color = NexusDesign.Dim)
+        }
+    }
+}
+
+@Composable
+fun MemoryPanel(
+    strings: NexusCopy,
+    memories: List<MemoryFact>,
+    notes: List<NoteItem>,
+    reminders: List<ReminderItem>,
+    onDeleteMemory: (String) -> Unit,
+    onDeleteNote: (String) -> Unit,
+    onDeleteReminder: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexusDesign.Panel),
+    ) {
+        PanelHeader(strings.memory, onClose)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            Section(strings.facts, strings.noFacts, memories.size) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    memories.forEach { m ->
+                        RowItem(m.fact, null) { onDeleteMemory(m.id) }
+                    }
+                }
+            }
+            Section(strings.notes, strings.noNotes, notes.size) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    notes.forEach { n ->
+                        RowItem(n.title, n.body) { onDeleteNote(n.id) }
+                    }
+                }
+            }
+            Section(strings.reminders, strings.noReminders, reminders.size) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    reminders.forEach { r ->
+                        val at = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE)
+                            .format(java.util.Date(r.whenMillis))
+                        RowItem(r.text, at) { onDeleteReminder(r.id) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Commandes (zip : commands-panel.tsx)                                        */
+/* -------------------------------------------------------------------------- */
+
+@Composable
+fun CommandsPanel(
+    strings: NexusCopy,
+    onUse: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexusDesign.Panel),
+    ) {
+        PanelHeader(strings.commands, onClose)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            Text(strings.commandsHint, fontSize = 13.sp, color = NexusDesign.Dim)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Spacer(Modifier.height(12.dp))
+            strings.commandItems.forEach { item ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                        .clickable(enabled = item.instant && item.example.isNotBlank()) { onUse(item.example) }
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = NexusDesign.Fg)
+                        if (item.instant && item.example.isNotBlank()) {
+                            Text("essayer →", fontSize = 10.sp, color = NexusDesign.Nexus)
+                        }
+                    }
+                    Text(item.hint, fontSize = 12.sp, color = NexusDesign.Fog)
+                    if (item.example.isNotBlank()) {
+                        Text(
+                            "« ${item.example} »",
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = NexusDesign.Dim,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

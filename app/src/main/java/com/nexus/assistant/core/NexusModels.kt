@@ -30,6 +30,9 @@ data class NexusMessage(
  * Intention détectée dans une entrée utilisateur.
  * Chaque valeur décrit une famille d'actions que Nexus saura exécuter,
  * sans présager de l'outil concret qui la réalisera.
+ *
+ * Phase H : intentions média et navigation affinées, sans casser les
+ * valeurs existantes (les ordinaux des valeurs d'origine sont conservés).
  */
 enum class NexusIntent {
     CHAT,
@@ -43,6 +46,23 @@ enum class NexusIntent {
     CALENDAR,
     MEDIA,
     UNKNOWN,
+
+    // --- Phase H : intentions plus fines, ajoutées en fin d'énumération ---
+
+    /** Ouverture d'une URL explicite ("va sur google.com"). */
+    OPEN_URL,
+    /** Ouverture des réglages système (Wi-Fi, Bluetooth, écran...). */
+    DEVICE_SETTINGS,
+    /** Lecture / reprise du média courant. */
+    MEDIA_PLAY,
+    /** Pause du média courant. */
+    MEDIA_PAUSE,
+    /** Piste suivante. */
+    MEDIA_NEXT,
+    /** Piste précédente. */
+    MEDIA_PREVIOUS,
+    /** Envoi d'un e-mail (préparé, jamais envoyé en silence). */
+    EMAIL,
 }
 
 /** Paramètres extraits de l'entrée utilisateur pour une intention donnée. */
@@ -52,6 +72,18 @@ data class NexusAction(
     val toolName: String,
     /** Paramètres libres de l'action (ex: appName="whatsapp", contact="maman"). */
     val parameters: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Intentions dont l'exécution touche la vie privée ou le réseau téléphonique :
+ * elles exigent une confirmation utilisateur explicite avant [ToolRegistry].
+ * Phase H : les SMS et e-mails préparés restent sensibles même si Android
+ * affiche ensuite sa propre interface de vérification.
+ */
+val SENSITIVE_INTENTS: Set<NexusIntent> = setOf(
+    NexusIntent.CALL,
+    NexusIntent.SMS,
+    NexusIntent.EMAIL,
 )
 
 /**
@@ -69,11 +101,54 @@ data class NexusContext(
     fun recentMessages(count: Int): List<NexusMessage> = history.takeLast(count)
 }
 
-/** Résultat d'une action d'outil, honnête : succès, indisponible ou échec. */
+/**
+ * Statut machine d'un [ToolResult] : la UI et les tests peuvent distinguer
+ * "introuvable" de "permission refusée" de "erreur Android" sans analyser
+ * le texte, qui reste la seule surface utilisateur.
+ */
+enum class ToolStatus { SUCCESS, UNAVAILABLE, PERMISSION_REQUIRED, NOT_FOUND, INVALID_INPUT, CANCELLED, ERROR }
+
+/**
+ * Résultat d'une action d'outil, honnête : succès, indisponible ou échec.
+ * Aucune stack trace ni détail technique ne transitent par [message] :
+ * c'est un texte destiné directement à l'utilisateur.
+ */
 sealed interface ToolResult {
-    data class Success(val message: String) : ToolResult
-    data class Unavailable(val reason: String) : ToolResult
-    data class Failure(val message: String) : ToolResult
+    /** Statut typé, dérivable par la UI (ex: barre "Accorder la permission"). */
+    val status: ToolStatus
+
+    data class Success(val message: String) : ToolResult {
+        override val status: ToolStatus get() = ToolStatus.SUCCESS
+    }
+
+    data class Unavailable(val reason: String) : ToolResult {
+        override val status: ToolStatus get() = ToolStatus.UNAVAILABLE
+    }
+
+    /** Permission runtime manquante : la UI peut proposer d'ouvrir les réglages. */
+    data class PermissionRequired(val message: String, val permission: String) : ToolResult {
+        override val status: ToolStatus get() = ToolStatus.PERMISSION_REQUIRED
+    }
+
+    /** Ressource introuvable (app absente, contact inconnu) : pas une erreur système. */
+    data class NotFound(val message: String) : ToolResult {
+        override val status: ToolStatus get() = ToolStatus.NOT_FOUND
+    }
+
+    /** Entrée incomplète ou invalide (heure ambiguë, numéro vide...). */
+    data class InvalidInput(val message: String) : ToolResult {
+        override val status: ToolStatus get() = ToolStatus.INVALID_INPUT
+    }
+
+    /** Action annulée avant effet (par l'utilisateur ou par Android). */
+    data class Cancelled(val message: String) : ToolResult {
+        override val status: ToolStatus get() = ToolStatus.CANCELLED
+    }
+
+    /** Échec technique : message utilisateur clair, détail conservé à part. */
+    data class Failure(val message: String, val detail: String? = null) : ToolResult {
+        override val status: ToolStatus get() = ToolStatus.ERROR
+    }
 }
 
 /**
@@ -89,6 +164,8 @@ data class NexusResponse(
     /** Action sensible : l'exécution exige une confirmation utilisateur explicite. */
     val requiresConfirmation: Boolean = false,
     val error: String? = null,
+    /** Permission runtime manquante : la UI peut proposer d'ouvrir les réglages. */
+    val permissionNeeded: String? = null,
 ) {
     val isError: Boolean get() = error != null
 }

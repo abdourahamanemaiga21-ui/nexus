@@ -1,11 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Phase H : permissions réellement utilisées, demandées au moment nécessaire. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Pastille de connexion de l'écran vocal (réseau réel). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Rappels locaux : re-programmation après redémarrage (Phase H). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Consultation des contacts uniquement quand l'utilisateur demande un appel/SMS. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- SCHEDULE_EXACT_ALARM : AlarmManager précis pour les rappels (API 31+). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- Phases étendues : arrière-plan (service premier plan assistant actif). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!--
+        Android 11+ : visibilité des applications installées. Sans cette
+        permission, getInstalledApplications() renvoie une liste vide et
+        Nexus ne peut ni lister ni ouvrir les applications ("ouvre WhatsApp").
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <!-- Export de conversation en fichier txt (API < 29 ; 29+ passe par MediaStore). -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!--
+        Phase H : ni CALL_PHONE ni SEND_SMS — les appels passent par ACTION_DIAL
+        et les SMS par le composeur système (l'utilisateur confirme toujours).
+    -->
+
+    <!--
+        Android 11+ (API 30) : visibilité des packages. Sans <queries>,
+        PackageManager ne voit AUCUNE application → « ouvre WhatsApp »
+        échoue avec « aucune application installée ».
+    -->
+    <queries>
+        <!-- Toutes les applications avec un écran d'accueil lançable. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Navigateur (open_url / search), composeur, SMS, e-mail, carte. -->
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="http" /></intent>
+        <intent><action android:name="android.intent.action.DIAL" /></intent>
+        <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="sms" /></intent>
+        <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>
+        <intent><action android:name="android.intent.action.SEND" /><data android:mimeType="text/plain" /></intent>
+        <intent><action android:name="android.intent.action.INSERT" /></intent>
+    </queries>
 
     <application
         android:allowBackup="true"
@@ -24,7 +73,58 @@
             </intent-filter>
         </activity>
 
-        <!-- Le service d'accessibilité et le foreground service seront ajoutés en Phase H/N -->
+        <!-- Rappels locaux Phase H : notification à l'heure demandée. -->
+        <receiver
+            android:name=".AndroidReminderReceiver"
+            android:exported="false" />
+
+        <!-- Conversation hors-app : réponse directe depuis la notification. -->
+        <receiver
+            android:name="com.nexus.assistant.android.NexusReplyReceiver"
+            android:exported="false" />
+
+        <!-- Phases étendues : re-programmation des rappels après redémarrage. -->
+        <receiver
+            android:name=".NexusBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Phases étendues : assistant actif en arrière-plan. -->
+        <service
+            android:name=".NexusAssistantService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="assistant" />
+        </service>
+
+        <!-- Activation vocale : détection du mot-clé « Nexus » en continu. -->
+        <service
+            android:name="com.nexus.assistant.voice.WakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="wake_word" />
+        </service>
+
+        <!-- Phases étendues : accessibilité (lecture d'écran + contrôle d'autres apps). -->
+        <service
+            android:name=".NexusAccessibilityService"
+            android:exported="false"
+            android:label="Nexus"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
     </application>
 </manifest>

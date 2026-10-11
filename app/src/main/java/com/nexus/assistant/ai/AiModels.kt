@@ -10,6 +10,14 @@ data class AIRequest(
     val history: List<Turn> = emptyList(),
     val nexusStateLabel: String = "IDLE",
     val sessionHint: String? = null,
+    /**
+     * Nouveau Nexus (zip) : prompt système dynamique (locale, ton, prénom,
+     * mémoire). Null = prompt de base [NexusPrompts.systemPrompt].
+     */
+    val systemPrompt: String? = null,
+    /** Vision (zip : pièce jointe) : image base64 + type MIME, optionnelle. */
+    val imageBase64: String? = null,
+    val imageMime: String? = null,
 ) {
     /** Un tour de conversation neutralisé. */
     data class Turn(val fromUser: Boolean, val text: String)

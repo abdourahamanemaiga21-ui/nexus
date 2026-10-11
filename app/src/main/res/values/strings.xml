@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Nexus</string>
+    <string name="accessibility_description">Permet à Nexus de lire le texte affiché à l\'écran et de toucher des éléments des autres applications, uniquement quand vous le demandez.</string>
 </resources>

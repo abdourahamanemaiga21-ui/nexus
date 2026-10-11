@@ -78,17 +78,31 @@ class GeminiProvider(
 
     /** Construit le JSON de requête à partir du modèle neutralisé. */
     internal fun buildRequestBody(request: AIRequest): String {
+        val imagePart: GeminiPart? = request.imageBase64?.let { data ->
+            GeminiPart(
+                inlineData = GeminiInlineData(
+                    mimeType = request.imageMime ?: "image/jpeg",
+                    data = data,
+                ),
+            )
+        }
         val contents = buildList {
             request.history.forEach { turn ->
-                add(GeminiContent(role = if (turn.fromUser) "user" else "model", parts = listOf(GeminiPart(turn.text))))
+                add(GeminiContent(role = if (turn.fromUser) "user" else "model", parts = listOf(GeminiPart(text = turn.text))))
             }
-            add(GeminiContent(role = "user", parts = listOf(GeminiPart(request.userMessage))))
+            val userParts = buildList {
+                request.imageBase64?.let { add(imagePart!!) }
+                add(GeminiPart(text = request.userMessage))
+            }
+            add(GeminiContent(role = "user", parts = userParts))
         }
+        val systemText = request.systemPrompt
+            ?: com.nexus.assistant.ai.prompts.NexusPrompts.systemPrompt
         val dto = GeminiRequest(
             contents = contents,
             systemInstruction = GeminiContent(
                 role = null,
-                parts = listOf(GeminiPart(com.nexus.assistant.ai.prompts.NexusPrompts.systemPrompt)),
+                parts = listOf(GeminiPart(text = systemText)),
             ),
             generationConfig = GeminiGenerationConfig(temperature = 0.7, maxOutputTokens = 1024),
         )
@@ -120,7 +134,7 @@ class GeminiProvider(
             ?.firstOrNull()
             ?.content
             ?.parts
-            ?.mapNotNull { it.text.takeIf(String::isNotBlank) }
+            ?.mapNotNull { part -> part.text?.takeIf { it.isNotBlank() } }
             ?.joinToString(separator = "")
             ?.trim()
             .orEmpty()
