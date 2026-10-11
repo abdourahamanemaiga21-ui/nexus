@@ -118,7 +118,7 @@ data class NexusSettings(
     val wakeWord: Boolean = false,
     /** Basculement automatique en ligne/hors ligne (réponses locales sans réseau). */
     val smartOffline: Boolean = true,
-    /** Style de l'orbe : 0 halo, 1 particules, 2 anneau pulsé, 3 minimaliste. */
+    /** Style de l'orbe : index dans le registre ui/orb.OrbStyles (0 = halo). */
     val orbStyle: Int = 0,
     /** Teinte de l'orbe (index dans OrbTheme.list). */
     val orbTheme: Int = 0,

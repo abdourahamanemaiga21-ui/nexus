@@ -38,6 +38,7 @@ import com.nexus.assistant.core.local.VoiceMode
 import com.nexus.assistant.core.local.WeatherClient
 import com.nexus.assistant.core.local.chipLabel
 import com.nexus.assistant.core.vision.ScreenGateway
+import com.nexus.assistant.ui.orb.OrbStyles
 import com.nexus.assistant.voice.SpeechEngine
 import com.nexus.assistant.voice.TTSManager
 import com.nexus.assistant.voice.VoiceChatBridge
@@ -98,6 +99,9 @@ class NexusViewModel(
     val voiceState: StateFlow<VoiceState> = voice?.state ?: MutableStateFlow(VoiceState.IDLE)
     val voicePartial: StateFlow<String> = voice?.partial ?: MutableStateFlow("")
     val voiceError: StateFlow<String?> = voice?.error ?: MutableStateFlow(null)
+
+    /** Niveau micro 0..1 (RMS STT) : fait respirer l'orbe de l'écran vocal. */
+    val voiceLevel: StateFlow<Float> = voice?.level ?: MutableStateFlow(0f)
 
     /** État réseau réel, branché sur la pastille de connexion de l'écran vocal. */
     val connection: StateFlow<ConnectionStatus> =
@@ -217,8 +221,9 @@ class NexusViewModel(
         _ui.update { it.copy(busy = false, core = CoreState.IDLE) }
     }
 
-    /** Personnalisation de l'orbe : style + teinte. */
-    fun setOrbStyle(style: Int) = patchSettings { it.copy(orbStyle = style.coerceIn(0, 3)) }
+    /** Personnalisation de l'orbe : style (registre ui/orb) + teinte. */
+    fun setOrbStyle(style: Int) =
+        patchSettings { it.copy(orbStyle = style.coerceIn(0, OrbStyles.lastIndex)) }
     fun setOrbTheme(theme: Int) = patchSettings { it.copy(orbTheme = theme.coerceIn(0, OrbTheme.list.size - 1)) }
     fun clearChat() {
         store.clearMessages()

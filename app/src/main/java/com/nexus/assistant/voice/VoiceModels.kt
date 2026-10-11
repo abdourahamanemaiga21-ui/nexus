@@ -37,4 +37,7 @@ sealed interface VoiceEvent {
 
     /** Échec TTS typé avec un message compréhensible (lisible dans l'historique). */
     data class TtsError(val userMessage: String) : VoiceEvent
+
+    /** Niveau micro normalisé 0..1 (RMS) : pilote le rendu réactif de l'orbe. */
+    data class RmsLevel(val level: Float) : VoiceEvent
 }

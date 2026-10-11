@@ -33,6 +33,10 @@ class VoiceSession(
     private val _error = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val error: kotlinx.coroutines.flow.StateFlow<String?> = _error
 
+    /** Niveau micro normalisé 0..1 (dernier RMS reçu) : pilote l'orbe. */
+    private val _level = kotlinx.coroutines.flow.MutableStateFlow(0f)
+    val level: kotlinx.coroutines.flow.StateFlow<Float> = _level
+
     /** true entre FinalResult et l'émission de la réponse (protège de la double écoute). */
     private var processing: Boolean = false
 
@@ -98,6 +102,7 @@ class VoiceSession(
         tts.stop()
         processing = false
         _partial.value = ""
+        _level.value = 0f
         _state.value = VoiceState.IDLE
     }
 
@@ -125,6 +130,7 @@ class VoiceSession(
 
             is VoiceEvent.FinalResult -> {
                 _partial.value = ""
+                _level.value = 0f
                 val text = event.text.trim()
                 if (text.isEmpty()) {
                     // Silence ou reconnaissance vide : pas de message fantôme.
@@ -165,6 +171,7 @@ class VoiceSession(
 
             is VoiceEvent.ListeningStopped -> {
                 _partial.value = ""
+                _level.value = 0f
                 if (_state.value == VoiceState.LISTENING) _state.value = VoiceState.IDLE
             }
 
@@ -177,6 +184,15 @@ class VoiceSession(
                 // sans casser le flux : retour IDLE.
                 _error.value = event.userMessage
                 if (_state.value == VoiceState.SPEAKING) _state.value = VoiceState.IDLE
+            }
+
+            is VoiceEvent.RmsLevel -> {
+                // Volume micro : uniquement pendant l'écoute, remis à zéro ensuite.
+                _level.value = if (_state.value == VoiceState.LISTENING) {
+                    event.level.coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
             }
         }
     }

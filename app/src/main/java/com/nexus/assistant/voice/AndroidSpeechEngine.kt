@@ -79,7 +79,10 @@ class AndroidSpeechEngine(
             override fun onBeginningOfSpeech() { /* parole détectée, résultat à venir */ }
 
             override fun onEndOfSpeech() { /* le résultat arrive */ }
-            override fun onRmsChanged(rmsdB: Float) { /* volume, ignoré */ }
+            override fun onRmsChanged(rmsdB: Float) {
+                // Volume crête ~10 dB, silence ~-2 dB → normalisé 0..1 pour l'orbe.
+                listener?.invoke(VoiceEvent.RmsLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)))
+            }
             override fun onBufferReceived(buffer: ByteArray?) { /* ignoré */ }
             override fun onEvent(eventType: Int, params: Bundle?) { /* ignoré */ }
 

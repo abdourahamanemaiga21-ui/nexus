@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import com.nexus.assistant.core.local.CoreState
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.ui.modern.NexusViewModel
+import com.nexus.assistant.ui.orb.OrbStage
 import com.nexus.assistant.voice.VoiceState
 import java.io.ByteArrayOutputStream
 
@@ -50,6 +51,10 @@ fun VocalScreen(
     val listening = voiceState == VoiceState.LISTENING
     val core = if (listening) CoreState.LISTENING else ui.core
     val level = connectionLevel(network, viewModel.isAiConfigured())
+
+    // Niveau micro réel (RMS normalisé 0..1) pour l'orbe, 0 hors écoute.
+    val micLevel by viewModel.voiceLevel.collectAsState()
+    val orbLevel = if (listening) micLevel else 0f
 
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -91,7 +96,8 @@ fun VocalScreen(
             val side = if (maxWidth < maxHeight) maxWidth else maxHeight
             OrbStage(
                 state = core,
-                audioLevel = 0f,
+                audioLevel = orbLevel,
+                style = ui.settings.orbStyle,
                 onTap = { startMic() },
                 onLongPress = onOpenOrbPicker,
                 modifier = Modifier.size(side),
