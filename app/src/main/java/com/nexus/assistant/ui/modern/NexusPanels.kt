@@ -130,7 +130,7 @@ fun SettingsPanel(
     smartOffline: Boolean,
     onSmartOffline: (Boolean) -> Unit,
     orbStyle: Int,
-    onOrbStyle: (Int) -> Unit,
+    onOpenOrbStyle: () -> Unit,
     orbTheme: Int,
     onOrbTheme: (Int) -> Unit,
     onClose: () -> Unit,
@@ -303,7 +303,8 @@ fun SettingsPanel(
             OrbStylePanel(
                 style = orbStyle,
                 theme = orbTheme,
-                onStyle = onOrbStyle,
+                french = locale == Locale.FR,
+                onOpenStyle = onOpenOrbStyle,
                 onTheme = onOrbTheme,
             )
 

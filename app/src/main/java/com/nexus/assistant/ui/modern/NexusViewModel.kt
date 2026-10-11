@@ -80,6 +80,8 @@ class NexusViewModel(
         val error: String? = null,
         val now: Long = System.currentTimeMillis(),
         val pendingConfirmation: String? = null,
+        /** Sélecteur « STYLE DE L'ORBE » superposé (appui long + réglages). */
+        val orbPicker: Boolean = false,
     ) {
         val lastMessage: ChatLine? get() = messages.lastOrNull()
     }
@@ -177,6 +179,9 @@ class NexusViewModel(
     }
 
     fun setPanel(p: Panel) = _ui.update { it.copy(panel = p) }
+
+    /** Ouvre/ferme le sélecteur de style d'orbe (sauvegarde via setOrbStyle). */
+    fun setOrbPicker(open: Boolean) = _ui.update { it.copy(orbPicker = open) }
     fun completeOnboarding(name: String) {
         val u = store.snapshot.settings.copy(userName = name.trim(), onboarded = true)
         store.updateSettings(u)

@@ -77,7 +77,7 @@ fun NexusOverlayHost(
             smartOffline = ui.settings.smartOffline,
             onSmartOffline = { viewModel.setSmartOffline(it) },
             orbStyle = ui.settings.orbStyle,
-            onOrbStyle = { viewModel.setOrbStyle(it) },
+            onOpenOrbStyle = { viewModel.setOrbPicker(true) },
             orbTheme = ui.settings.orbTheme,
             onOrbTheme = { viewModel.setOrbTheme(it) },
             onClose = { viewModel.setPanel(Panel.NONE) },

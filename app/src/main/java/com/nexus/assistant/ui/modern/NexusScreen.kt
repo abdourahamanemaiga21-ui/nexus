@@ -60,7 +60,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.nexus.assistant.core.local.ChatLine
 import com.nexus.assistant.core.local.CoreState
+import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.core.local.MemoryFact
+import com.nexus.assistant.ui.orb.OrbStylePicker
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -202,7 +204,7 @@ fun NexusScreen(
                 smartOffline = ui.settings.smartOffline,
                 onSmartOffline = { viewModel.setSmartOffline(it) },
                 orbStyle = ui.settings.orbStyle,
-                onOrbStyle = { viewModel.setOrbStyle(it) },
+                onOpenOrbStyle = { viewModel.setOrbPicker(true) },
                 orbTheme = ui.settings.orbTheme,
                 onOrbTheme = { viewModel.setOrbTheme(it) },
                 onClose = { viewModel.setPanel(Panel.NONE) },
@@ -226,6 +228,19 @@ fun NexusScreen(
             )
 
             Panel.NONE -> Unit
+        }
+
+        // Sélecteur « STYLE DE L'ORBE » superposé (appui long / réglages).
+        if (ui.orbPicker) {
+            OrbStylePicker(
+                selected = ui.settings.orbStyle,
+                french = ui.settings.locale == Locale.FR,
+                onSelect = {
+                    viewModel.setOrbStyle(it)
+                    viewModel.setOrbPicker(false)
+                },
+                onClose = { viewModel.setOrbPicker(false) },
+            )
         }
     }
 }

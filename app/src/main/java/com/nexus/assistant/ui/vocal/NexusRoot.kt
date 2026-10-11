@@ -1,6 +1,5 @@
 package com.nexus.assistant.ui.vocal
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +14,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.ui.modern.NexusDesign
@@ -24,6 +22,7 @@ import com.nexus.assistant.ui.modern.NexusViewModel
 import com.nexus.assistant.ui.modern.Onboarding
 import com.nexus.assistant.ui.modern.Panel
 import com.nexus.assistant.ui.modern.copy
+import com.nexus.assistant.ui.orb.OrbStylePicker
 
 /**
  * Racine de l'application : héberge les cinq onglets et la barre de navigation
@@ -37,7 +36,6 @@ import com.nexus.assistant.ui.modern.copy
 fun NexusRoot(viewModel: NexusViewModel) {
     val ui by viewModel.ui.collectAsState()
     val strings = copy(ui.settings.locale)
-    val context = LocalContext.current
 
     var tabName by rememberSaveable { mutableStateOf(RootTab.VOICE.name) }
     val tab = RootTab.entries.firstOrNull { it.name == tabName } ?: RootTab.VOICE
@@ -57,14 +55,7 @@ fun NexusRoot(viewModel: NexusViewModel) {
                     RootTab.HOME, RootTab.VOICE -> VocalScreen(
                         viewModel = viewModel,
                         onOpenSettings = { viewModel.setPanel(Panel.SETTINGS) },
-                        onOpenOrbPicker = {
-                            // Sélecteur de style d'orbe : livré en Phase 3.
-                            Toast.makeText(
-                                context,
-                                "Sélecteur de style de l'orbe — bientôt",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        },
+                        onOpenOrbPicker = { viewModel.setOrbPicker(true) },
                     )
 
                     RootTab.CHAT -> NexusScreen(viewModel, hostPanels = false)
@@ -86,5 +77,19 @@ fun NexusRoot(viewModel: NexusViewModel) {
         }
 
         NexusOverlayHost(viewModel, ui)
+
+        // Sélecteur « STYLE DE L'ORBE » : au-dessus de tout (appui long
+        // sur l'orbe ou réglages), refermé par sélection ou ✕.
+        if (ui.orbPicker) {
+            OrbStylePicker(
+                selected = ui.settings.orbStyle,
+                french = ui.settings.locale == Locale.FR,
+                onSelect = {
+                    viewModel.setOrbStyle(it)
+                    viewModel.setOrbPicker(false)
+                },
+                onClose = { viewModel.setOrbPicker(false) },
+            )
+        }
     }
 }
