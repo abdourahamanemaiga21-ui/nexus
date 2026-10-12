@@ -41,8 +41,14 @@ class AppManager(private val launcher: AppLauncher? = null) : NexusTool {
         }
         return when (val resolved = l.resolve(appName)) {
             is AppLauncher.Resolved.Found -> l.launch(resolved.packageName)
+            // Plusieurs apps proches : on demande laquelle plutôt que d'échouer.
+            is AppLauncher.Resolved.Ambiguous ->
+                ToolResult.InvalidInput(AppSearch.clarificationMessage(resolved.candidates))
             is AppLauncher.Resolved.NotFound ->
-                ToolResult.NotFound("Nexus n'a pas trouvé cette application sur ton téléphone.")
+                ToolResult.NotFound(
+                    "Nexus n'a pas trouvé cette application sur ton téléphone. " +
+                        "Dis-moi son nom exact tel qu'il apparaît dans ton lanceur.",
+                )
             is AppLauncher.Resolved.Error ->
                 ToolResult.Failure("Je n'ai pas pu chercher cette application.", resolved.message)
         }

@@ -69,6 +69,9 @@ class AndroidActionExecutor(
             ?: return ToolResult.Unavailable("L'ouverture d'applications n'est pas disponible.")
         return when (val resolved = launcher.resolve(name)) {
             is AppLauncher.Resolved.Found -> launcher.launch(resolved.packageName)
+            // Plusieurs apps proches : demande de précision, jamais un échec muet.
+            is AppLauncher.Resolved.Ambiguous ->
+                ToolResult.InvalidInput(com.nexus.assistant.core.tools.AppSearch.clarificationMessage(resolved.candidates))
             is AppLauncher.Resolved.NotFound ->
                 ToolResult.NotFound("Aucune application nommée « $name » n'est installée.")
             is AppLauncher.Resolved.Error ->

@@ -1,5 +1,7 @@
 package com.nexus.assistant.core
 
+import com.nexus.assistant.core.tools.AppSearch
+
 /**
  * Analyse locale et déterministe de l'entrée utilisateur : détection
  * d'intention + extraction de paramètres. Zéro dépendance réseau/IA.
@@ -286,9 +288,15 @@ class IntentAnalyzer {
         return if (raw.count { it.isDigit() } >= 3) raw else null
     }
 
+    /**
+     * Nom d'app exploitable : on retire d'abord les mots de remplissage
+     * (« ouvre l'application WhatsApp » → « whatsapp ») pour que les alias
+     * et la recherche approximative voient le vrai nom. Si le nettoyage vide
+     * la chaîne, on retombe sur l'entrée brute plutôt que sur du vide.
+     */
     private fun resolveAppName(raw: String): String {
-        val key = raw.lowercase().trim()
-        return appAliases[key] ?: raw.replaceFirstChar { it.uppercase() }
+        val cleaned = AppSearch.cleanQuery(raw).ifEmpty { raw.lowercase().trim() }
+        return appAliases[cleaned] ?: cleaned.replaceFirstChar { it.uppercase() }
     }
 
     companion object {

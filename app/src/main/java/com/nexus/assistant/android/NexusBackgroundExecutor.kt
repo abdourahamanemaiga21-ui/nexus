@@ -7,6 +7,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.view.KeyEvent
 import com.nexus.assistant.AndroidReminderReceiver
+import com.nexus.assistant.core.ToolResult
 import com.nexus.assistant.core.local.ClientAction
 import com.nexus.assistant.core.local.LocalIntent
 import com.nexus.assistant.core.local.MediaCommand
@@ -28,32 +29,31 @@ object NexusBackgroundExecutor {
         }
     }
 
+    /**
+     * Ouvre une app depuis le contexte hors-application, avec le même moteur
+     * de recherche que dans l'app (nettoyage des mots de remplissage, tolérance
+     * aux fautes, demande de précision si plusieurs apps sont proches).
+     */
     fun openApp(context: Context, name: String): String {
-        val pm = context.packageManager
-        val wanted = name.trim().lowercase()
-        var partial: String? = null
-        for (app in pm.getInstalledApplications(0)) {
-            val label = try { pm.getApplicationLabel(app).toString() } catch (_: Exception) { continue }
-            val normalized = label.lowercase()
-            when {
-                normalized == wanted -> {
-                    return launch(context, app.packageName, label)
+        val launcher = AndroidGateways.AndroidAppLauncher(context)
+        return when (val resolved = launcher.resolve(name)) {
+            is com.nexus.assistant.core.tools.AppLauncher.Resolved.Found ->
+                when (val result = launcher.launch(resolved.packageName)) {
+                    is ToolResult.Success -> "J'ai ouvert ${resolved.label}."
+                    is ToolResult.Unavailable -> result.reason
+                    is ToolResult.PermissionRequired -> result.message
+                    is ToolResult.NotFound -> result.message
+                    is ToolResult.InvalidInput -> result.message
+                    is ToolResult.Cancelled -> result.message
+                    is ToolResult.Failure -> result.message
                 }
-                partial == null && normalized.contains(wanted) -> partial = app.packageName
-            }
+            is com.nexus.assistant.core.tools.AppLauncher.Resolved.Ambiguous ->
+                com.nexus.assistant.core.tools.AppSearch.clarificationMessage(resolved.candidates)
+            is com.nexus.assistant.core.tools.AppLauncher.Resolved.NotFound ->
+                "Aucune application « $name » trouvée sur ce téléphone."
+            is com.nexus.assistant.core.tools.AppLauncher.Resolved.Error ->
+                "Je n'ai pas pu chercher cette application."
         }
-        partial?.let { return launch(context, it, it) }
-        return "Aucune application « $name » trouvée sur ce téléphone."
-    }
-
-    private fun launch(context: Context, packageName: String, label: String): String = try {
-        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
-            ?: return "« $label » n'a pas d'écran lançable."
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-        "J'ai ouvert $label."
-    } catch (_: Exception) {
-        "Je n'ai pas pu ouvrir $label."
     }
 
     fun media(context: Context, command: MediaCommand): String = try {

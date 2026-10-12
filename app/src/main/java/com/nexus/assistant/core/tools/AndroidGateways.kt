@@ -22,6 +22,13 @@ interface AppLauncher {
         /** App trouvée : [packageName] est prêt pour [launch]. */
         data class Found(val packageName: String, val label: String) : Resolved
 
+        /**
+         * Plusieurs apps installées se ressemblent trop pour trancher
+         * (ex. « WhatsApp » et « WhatsApp Business »). On demande laquelle
+         * à l'utilisateur au lieu de deviner ou d'échouer.
+         */
+        data class Ambiguous(val candidates: List<String>) : Resolved
+
         /** Aucune app installée ne correspond. */
         data object NotFound : Resolved
 

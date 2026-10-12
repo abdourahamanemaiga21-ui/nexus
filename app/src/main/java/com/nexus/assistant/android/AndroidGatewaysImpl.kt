@@ -17,6 +17,7 @@ import com.nexus.assistant.core.ToolResult
 import com.nexus.assistant.core.tools.ActionParsers
 import com.nexus.assistant.core.tools.AppLauncher
 import com.nexus.assistant.core.tools.AppLauncher.Resolved
+import com.nexus.assistant.core.tools.AppSearch
 import com.nexus.assistant.core.tools.BrowserLauncher
 import com.nexus.assistant.core.tools.CalendarLauncher
 import com.nexus.assistant.core.tools.ContactResolver
@@ -41,43 +42,51 @@ object AndroidGateways {
     /** PackageManager + launch intent, sans root ni ADB. */
     class AndroidAppLauncher(private val context: Context) : AppLauncher {
 
+        /** Une app lançable : son nom affiché et son package. */
+        private data class Launchable(val label: String, val packageName: String)
+
+        /**
+         * Apps réellement lançables (activité MAIN/LAUNCHER), dédoublonnées
+         * par package. On ne propose jamais un composant système sans écran.
+         */
+        private fun launchables(pm: PackageManager): List<Launchable> {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val seen = HashSet<String>()
+            val out = mutableListOf<Launchable>()
+            for (info in pm.queryIntentActivities(intent, 0)) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                if (!seen.add(pkg)) continue
+                val label = try {
+                    info.loadLabel(pm).toString().trim()
+                } catch (e: Exception) {
+                    ""
+                }
+                if (label.isEmpty()) continue
+                out += Launchable(label, pkg)
+            }
+            return out
+        }
+
         override fun resolve(query: String): Resolved {
             val pm = context.packageManager
             return try {
-                // 1. Match exact par label (minuscule, accents retirés), sinon partiel.
-                val wanted = ActionParsers.normalizeName(query)
-                val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                var exact: android.content.pm.ApplicationInfo? = null
-                var partial: android.content.pm.ApplicationInfo? = null
-                for (app in apps) {
-                    val label = try {
-                        pm.getApplicationLabel(app).toString()
-                    } catch (e: Exception) {
-                        continue
+                val apps = launchables(pm)
+                // Le langage naturel (« ouvre l'application WhatsApp ») est
+                // nettoyé puis rapproché des noms installés par AppSearch.
+                val (_, resolution) = AppSearch.resolve(query, apps.map { it.label })
+                when (resolution) {
+                    is AppSearch.Resolution.Best -> {
+                        val app = apps.firstOrNull { it.label == resolution.appName }
+                            ?: return Resolved.NotFound
+                        Resolved.Found(app.packageName, app.label)
                     }
-                    val normalized = ActionParsers.normalizeName(label)
-                    when {
-                        normalized == wanted -> {
-                            exact = app
-                            break
-                        }
-                        partial == null && normalized.contains(wanted) -> partial = app
-                        else -> Unit
-                    }
+                    is AppSearch.Resolution.Ambiguous -> Resolved.Ambiguous(resolution.candidates)
+                    AppSearch.Resolution.None -> Resolved.NotFound
                 }
-                val chosen = exact ?: partial ?: return Resolved.NotFound
-                Resolved.Found(chosen.packageName, labelOf(pm, chosen))
             } catch (e: Exception) {
                 Resolved.Error("recherche impossible : ${e.javaClass.simpleName}")
             }
         }
-
-        private fun labelOf(pm: PackageManager, app: android.content.pm.ApplicationInfo): String =
-            try {
-                pm.getApplicationLabel(app).toString()
-            } catch (e: Exception) {
-                app.packageName
-            }
 
         override fun launch(target: String): ToolResult = try {
             val pm = context.packageManager

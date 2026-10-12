@@ -25,6 +25,20 @@ class IntentAnalyzerPhaseHTest {
     }
 
     @Test
+    fun `ouvre l application WhatsApp est nettoye du remplissage`() {
+        val analysis = analyzer.analyze("ouvre l'application WhatsApp")
+        assertEquals(NexusIntent.OPEN_APP, analysis.intent)
+        assertEquals("WhatsApp", analysis.parameters["appName"])
+    }
+
+    @Test
+    fun `ouvre l appli youtube est nettoye du remplissage`() {
+        val analysis = analyzer.analyze("ouvre l'appli YouTube")
+        assertEquals(NexusIntent.OPEN_APP, analysis.intent)
+        assertEquals("YouTube", analysis.parameters["appName"])
+    }
+
+    @Test
     fun `lance YouTube detecte OPEN_APP`() {
         val analysis = analyzer.analyze("lance YouTube")
         assertEquals(NexusIntent.OPEN_APP, analysis.intent)

@@ -36,6 +36,19 @@ class AppManagerTest {
         }
     }
 
+    /** Passerelle factice qui répond « ambigu » : deux apps impossibles à trancher. */
+    private class AmbiguousLauncher(private val candidates: List<String>) : AppLauncher {
+        var launched: String? = null
+
+        override fun resolve(query: String): AppLauncher.Resolved =
+            AppLauncher.Resolved.Ambiguous(candidates)
+
+        override fun launch(target: String): ToolResult {
+            launched = target
+            return ToolResult.Success("lancé")
+        }
+    }
+
     private fun tool(launcher: AppLauncher?) = AppManager(launcher)
 
     private fun exec(t: AppManager, intent: NexusIntent, params: Map<String, String>): ToolResult =
@@ -66,6 +79,16 @@ class AppManagerTest {
     fun `nom vide produit INVALID_INPUT`() {
         val result = exec(tool(FakeLauncher()), NexusIntent.OPEN_APP, mapOf("appName" to ""))
         assertIs<ToolResult.InvalidInput>(result)
+    }
+
+    @Test
+    fun `plusieurs apps proches demandent une precision sans rien lancer`() {
+        val fake = AmbiguousLauncher(listOf("WhatsApp", "WhatsApp Business"))
+        val result = exec(tool(fake), NexusIntent.OPEN_APP, mapOf("appName" to "whatsapp"))
+        assertIs<ToolResult.InvalidInput>(result)
+        assertTrue(result.message.contains("WhatsApp"))
+        assertTrue(result.message.contains("WhatsApp Business"))
+        assertEquals(null, fake.launched)
     }
 
     @Test
