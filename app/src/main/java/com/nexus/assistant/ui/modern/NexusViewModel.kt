@@ -552,7 +552,7 @@ class NexusViewModel(
                     val raw = result.reply.text
                     val dir = Regex("\\[MEMORISE:\\s*(.+?)\\]", RegexOption.IGNORE_CASE)
                     val facts = dir.findAll(raw).map { it.groupValues[1].trim() }.filter { it.length > 2 }.toList()
-                    val cleaned = dir.replace(raw, "").trim()
+                    val cleaned = com.nexus.assistant.core.local.ResponseText.clean(dir.replace(raw, ""))
                     facts.forEach { fact ->
                         store.addMemory(fact)
                         _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
@@ -875,10 +875,14 @@ class NexusViewModel(
     private fun addAssistant(text: String, fromVoice: Boolean, actions: List<ClientAction> = emptyList()) {
         val locale = store.snapshot.settings.locale
         val chips = actions.map { it.chipLabel(locale) }
-        val line = ChatLine(id = NexusStore.uuid(), fromUser = false, text = text, actionLabels = chips)
+        // Point unique de passage des réponses : marqueurs internes, préfixes de
+        // rôle et répétitions parasites sont retirés ici, pour tous les chemins
+        // (local, IA, outils, agent) et pour l'affichage comme pour la voix.
+        val cleaned = com.nexus.assistant.core.local.ResponseText.cleanOrOriginal(text)
+        val line = ChatLine(id = NexusStore.uuid(), fromUser = false, text = cleaned, actionLabels = chips)
         store.addMessage(line)
         _ui.update { it.copy(messages = store.snapshot.messages) }
-        maybeSpeak(text, fromVoice)
+        maybeSpeak(cleaned, fromVoice)
     }
 
     private fun shouldSpeakVoiceTurn() = store.snapshot.settings.voiceMode == VoiceMode.VOICE || store.snapshot.settings.voiceMode == VoiceMode.ALWAYS
