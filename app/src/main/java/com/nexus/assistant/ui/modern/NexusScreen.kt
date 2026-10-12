@@ -646,24 +646,36 @@ private fun Bubble(line: ChatLine) {
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (line.fromUser) Alignment.End else Alignment.Start,
     ) {
-        Text(
-            line.text,
-            modifier = Modifier
-                .widthIn(max = 300.dp)
-                .background(
-                    if (line.fromUser) NexusDesign.Nexus.copy(alpha = 0.18f) else NexusDesign.Raised,
-                    NexusDesign.ShapeBubble,
-                )
-                .border(
-                    1.dp,
-                    if (line.fromUser) NexusDesign.NexusRing else NexusDesign.HairlineStrong,
-                    NexusDesign.ShapeBubble,
-                )
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            fontSize = 14.sp,
-            lineHeight = 19.sp,
-            color = NexusDesign.Fg,
-        )
+        val bubble = Modifier
+            .widthIn(max = 300.dp)
+            .background(
+                if (line.fromUser) NexusDesign.Nexus.copy(alpha = 0.18f) else NexusDesign.Raised,
+                NexusDesign.ShapeBubble,
+            )
+            .border(
+                1.dp,
+                if (line.fromUser) NexusDesign.NexusRing else NexusDesign.HairlineStrong,
+                NexusDesign.ShapeBubble,
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+        // Les messages contenant des formules sont rendus en vrai (fractions
+        // empilées, exposants, racines) ; les autres restent du texte simple.
+        if (com.nexus.assistant.ui.math.MathParser.looksMathematical(line.text)) {
+            com.nexus.assistant.ui.math.MathRichText(
+                text = line.text,
+                style = TextStyle(fontSize = 14.sp, lineHeight = 19.sp),
+                color = NexusDesign.Fg,
+                modifier = bubble,
+            )
+        } else {
+            Text(
+                line.text,
+                modifier = bubble,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                color = NexusDesign.Fg,
+            )
+        }
         if (line.actionLabels.isNotEmpty()) {
             Text(
                 "⚙ " + line.actionLabels.joinToString(" · "),
