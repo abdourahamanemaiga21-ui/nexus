@@ -9,7 +9,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +41,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +56,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +117,27 @@ fun NexusScreen(
     val saveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> if (granted) exportChat(context, ui) else Toast.makeText(context, "Stockage refusé", Toast.LENGTH_SHORT).show() }
+
+    // Photo depuis le chat : capture appareil ou galerie → base64 JPEG → même
+    // chemin vision que l'écran vocal (aucune logique IA dupliquée).
+    var photoSheet by remember { mutableStateOf(false) }
+    val chatCameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview(),
+    ) { bitmap ->
+        bitmap?.let { viewModel.send("", imageBase64 = PhotoAttach.encode(it)) }
+    }
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        uri?.let { picked ->
+            val encoded = PhotoAttach.encode(context, picked)
+            if (encoded != null) {
+                viewModel.send("", imageBase64 = encoded)
+            } else {
+                Toast.makeText(context, strings.photoDenied, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     fun startMic() {
         val granted = ContextCompat.checkSelfPermission(
@@ -201,8 +228,28 @@ fun NexusScreen(
                     onSend = { viewModel.send(it) },
                     onMic = ::startMic,
                     onCommands = { viewModel.setPanel(Panel.COMMANDS) },
+                    onPhoto = { photoSheet = true },
                 )
             }
+        }
+
+        // Choix de la source : appareil photo ou galerie. Affiché au-dessus du
+        // fil, refermé par sélection ou en touchant l'arrière-plan.
+        if (photoSheet) {
+            PhotoSheet(
+                strings = strings,
+                onCamera = {
+                    photoSheet = false
+                    chatCameraLauncher.launch(null)
+                },
+                onGallery = {
+                    photoSheet = false
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onClose = { photoSheet = false },
+            )
         }
 
         if (!hostPanels) return@Box
@@ -658,9 +705,35 @@ private fun Bubble(line: ChatLine) {
                 NexusDesign.ShapeBubble,
             )
             .padding(horizontal = 14.dp, vertical = 10.dp)
-        // Les messages contenant des formules sont rendus en vrai (fractions
-        // empilées, exposants, racines) ; les autres restent du texte simple.
-        if (com.nexus.assistant.ui.math.MathParser.looksMathematical(line.text)) {
+        // Photo jointe : affichée dans la bulle au-dessus du texte, pour que
+        // l'utilisateur voie exactement l'image qu'il a envoyée.
+        val photo = line.imageDataBase64?.let { encoded ->
+            remember(line.id) { PhotoAttach.decode(encoded) }
+        }
+        if (photo != null) {
+            Column(
+                modifier = bubble,
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Image(
+                    bitmap = photo.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .widthIn(max = 240.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
+                if (line.text.isNotBlank()) {
+                    Text(
+                        line.text,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        color = NexusDesign.Fg,
+                    )
+                }
+            }
+        } else if (com.nexus.assistant.ui.math.MathParser.looksMathematical(line.text)) {
             com.nexus.assistant.ui.math.MathRichText(
                 text = line.text,
                 style = TextStyle(fontSize = 14.sp, lineHeight = 19.sp),
@@ -725,6 +798,8 @@ private fun Composer(
     onSend: (String) -> Unit,
     onMic: () -> Unit,
     onCommands: () -> Unit,
+    /** Ouvre le choix « prendre une photo / galerie » (Phase 8). */
+    onPhoto: () -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
     fun submit() {
@@ -774,6 +849,21 @@ private fun Composer(
         Box(
             modifier = Modifier
                 .size(46.dp)
+                .background(NexusDesign.Raised, CircleShape)
+                .border(1.dp, NexusDesign.Hairline, CircleShape)
+                .clickable(onClick = onPhoto),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.PhotoCamera,
+                contentDescription = strings.photoTitle,
+                tint = NexusDesign.Nexus,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(46.dp)
                 .background(NexusDesign.Nexus.copy(alpha = if (busy) 0.10f else 0.20f), CircleShape)
                 .border(1.dp, if (busy) NexusDesign.Hairline else NexusDesign.NexusFocus, CircleShape)
                 .clickable {
@@ -791,5 +881,75 @@ private fun Composer(
                 color = NexusDesign.NexusBright,
             )
         }
+    }
+}
+
+/* ----------------------------------- Photo -------------------------------- */
+
+/**
+ * Choix de la source d'une photo envoyée au chat : appareil photo ou galerie.
+ * Deux entrées, un seul résultat — une image envoyée à Nexus pour analyse.
+ */
+@Composable
+private fun PhotoSheet(
+    strings: NexusCopy,
+    onCamera: () -> Unit,
+    onGallery: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexusDesign.Ink.copy(alpha = 0.78f))
+            .clickable(onClick = onClose),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth()
+                .background(NexusDesign.CardDeep, NexusDesign.ShapePanel)
+                .border(1.dp, NexusDesign.HairlineStrong, NexusDesign.ShapePanel)
+                .padding(horizontal = 16.dp, vertical = 18.dp)
+                .clickable(enabled = false) {}, // le panneau avale les clics
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                strings.photoTitle,
+                color = NexusDesign.Fg,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 2.sp,
+            )
+            PhotoChoice(strings.photoCamera, "◎", onCamera)
+            PhotoChoice(strings.photoGallery, "▤", onGallery)
+            Text(strings.photoHint, color = NexusDesign.Dim, fontSize = 11.sp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onClose)
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(strings.close, color = NexusDesign.Fog, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoChoice(label: String, glyph: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+            .border(1.dp, NexusDesign.Hairline, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(glyph, fontSize = 18.sp, color = NexusDesign.NexusBright)
+        Text(label, fontSize = 14.sp, color = NexusDesign.Fg)
     }
 }

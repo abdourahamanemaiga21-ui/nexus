@@ -64,6 +64,12 @@ data class NexusCopy(
     val close: String,
     val greeting: (String) -> String,
     val commandItems: List<CommandItem>,
+    /** Envoi de photos depuis le chat (Phase 8). */
+    val photoTitle: String,
+    val photoCamera: String,
+    val photoGallery: String,
+    val photoHint: String,
+    val photoDenied: String,
 )
 
 fun copy(locale: Locale): NexusCopy = if (locale == Locale.FR) frenchCopy else englishCopy
@@ -123,6 +129,11 @@ private val frenchCopy = NexusCopy(
     noReminders = "Aucun rappel.",
     close = "Fermer",
     greeting = { name -> "Bonjour, $name." },
+    photoTitle = "Envoyer une photo à Nexus",
+    photoCamera = "Prendre une photo",
+    photoGallery = "Choisir dans la galerie",
+    photoHint = "Nexus regarde l'image et répond sur ce qu'il voit.",
+    photoDenied = "Photo indisponible. Autorise la caméra dans les réglages du téléphone.",
     commandItems = listOf(
         CommandItem("Voix", "Touche le Core, dicte, Nexus répond.", "Qui es-tu ?", true),
         CommandItem("Heure", "Quelle heure est-il ?", "Quelle heure est-il ?", true),
@@ -195,6 +206,11 @@ private val englishCopy = NexusCopy(
     noReminders = "No reminders.",
     close = "Close",
     greeting = { name -> "Hello, $name." },
+    photoTitle = "Send a photo to Nexus",
+    photoCamera = "Take a photo",
+    photoGallery = "Choose from gallery",
+    photoHint = "Nexus looks at the image and answers about what it sees.",
+    photoDenied = "Photo unavailable. Allow the camera in the phone settings.",
     commandItems = listOf(
         CommandItem("Voice", "Tap the Core, speak, Nexus answers.", "Who are you?", true),
         CommandItem("Time", "What time is it?", "What time is it?", true),

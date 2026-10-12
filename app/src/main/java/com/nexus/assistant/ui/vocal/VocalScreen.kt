@@ -2,8 +2,6 @@ package com.nexus.assistant.ui.vocal
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,9 +23,9 @@ import androidx.core.content.ContextCompat
 import com.nexus.assistant.core.local.CoreState
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.ui.modern.NexusViewModel
+import com.nexus.assistant.ui.modern.PhotoAttach
 import com.nexus.assistant.ui.orb.OrbStage
 import com.nexus.assistant.voice.VoiceState
-import java.io.ByteArrayOutputStream
 
 /**
  * Écran vocal principal (Phase 1) : en-tête avec état de connexion, orbe au
@@ -67,7 +65,7 @@ fun VocalScreen(
     // Caméra : photo → base64 → même chemin vision que le reste de l'app.
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap -> bitmap?.let { viewModel.send("", fromVoice = false, imageBase64 = encodeJpeg(it)) } }
+    ) { bitmap -> bitmap?.let { viewModel.send("", fromVoice = false, imageBase64 = PhotoAttach.encode(it)) } }
 
     fun startMic() {
         val granted = ContextCompat.checkSelfPermission(
@@ -122,11 +120,4 @@ fun VocalScreen(
         // La racine (NexusRoot) réserve déjà l'espace de la barre flottante.
         Spacer(Modifier.height(8.dp))
     }
-}
-
-/** Encode une photo capturée en JPEG base64 (même format que la vision). */
-private fun encodeJpeg(bitmap: Bitmap): String {
-    val out = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
-    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 }
