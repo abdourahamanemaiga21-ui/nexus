@@ -51,18 +51,27 @@ fun NexusRoot(viewModel: NexusViewModel) {
             Onboarding(strings = strings, onEnter = { viewModel.completeOnboarding(it) })
         } else {
             Box(Modifier.fillMaxSize()) {
-                when (tab) {
-                    RootTab.HOME, RootTab.VOICE -> VocalScreen(
-                        viewModel = viewModel,
-                        onOpenSettings = { viewModel.setPanel(Panel.SETTINGS) },
-                        onOpenOrbPicker = { viewModel.setOrbPicker(true) },
-                    )
+                // La barre de navigation est flottante : on réserve son espace
+                // sous le contenu pour qu'elle ne masque plus la barre de saisie
+                // du Chat ni les contrôles de l'écran vocal.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = NexusNavSpace),
+                ) {
+                    when (tab) {
+                        RootTab.HOME, RootTab.VOICE -> VocalScreen(
+                            viewModel = viewModel,
+                            onOpenSettings = { viewModel.setPanel(Panel.SETTINGS) },
+                            onOpenOrbPicker = { viewModel.setOrbPicker(true) },
+                        )
 
-                    RootTab.CHAT -> NexusScreen(viewModel, hostPanels = false)
+                        RootTab.CHAT -> NexusScreen(viewModel, hostPanels = false)
 
-                    RootTab.VISION -> VisionTab(viewModel)
+                        RootTab.VISION -> VisionTab(viewModel)
 
-                    RootTab.WEB -> WebTab(viewModel)
+                        RootTab.WEB -> WebTab(viewModel)
+                    }
                 }
 
                 NexusBottomNav(

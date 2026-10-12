@@ -94,6 +94,55 @@ class OrbEngineTest {
         assertTrue("l'orbe doit bouger avec le temps", a != b)
     }
 
+    /** Amplitude de déplacement des disques entre deux images rapprochées. */
+    private fun motion(state: CoreState, level: Float = 0f): Float {
+        val a = OrbRenderer.render(OrbFrame(1_000, state, level), 0)
+        val b = OrbRenderer.render(OrbFrame(1_150, state, level), 0)
+        return a.zip(b).sumOf { (p, q) ->
+            if (p is OrbPrimitive.Disc && q is OrbPrimitive.Disc) {
+                (kotlin.math.abs(q.x - p.x) + kotlin.math.abs(q.y - p.y)).toDouble()
+            } else {
+                0.0
+            }
+        }.toFloat()
+    }
+
+    @Test
+    fun idleOrbIsNeverFrozen() {
+        // L'orbe au repos doit malgré tout porter du mouvement : deux images
+        // rapprochées ne peuvent pas être identiques.
+        val a = OrbRenderer.render(OrbFrame(1_000, CoreState.IDLE), 0)
+        val b = OrbRenderer.render(OrbFrame(1_120, CoreState.IDLE), 0)
+        assertTrue("l'orbe au repos est figé", a != b)
+        assertTrue("l'orbe au repos bouge trop peu", motion(CoreState.IDLE) > 0f)
+    }
+
+    @Test
+    fun workingStatesMoveMoreThanIdle() {
+        assertTrue(
+            "réflexion : mouvement trop faible",
+            motion(CoreState.THINKING) > motion(CoreState.IDLE),
+        )
+        assertTrue(
+            "exécution : mouvement trop faible",
+            motion(CoreState.EXECUTING) > motion(CoreState.IDLE),
+        )
+    }
+
+    @Test
+    fun voiceLevelMovesTheOrbEvenAtRestAndInSilenceStaysCalm() {
+        // Une voix forte change le rendu même hors écoute…
+        val calm = OrbRenderer.render(OrbFrame(900, CoreState.IDLE, audioLevel = 0f), 0)
+        val loud = OrbRenderer.render(OrbFrame(900, CoreState.IDLE, audioLevel = 0.9f), 0)
+        assertTrue("le niveau micro doit animer l'orbe", calm != loud)
+
+        // …mais à l'écoute, seul le niveau réel compte (silence = orbe calme).
+        val silentListening = OrbRenderer.render(OrbFrame(900, CoreState.LISTENING, 0f), 0)
+        val earlier = OrbRenderer.render(OrbFrame(900, CoreState.LISTENING, 0f), 0)
+        assertEquals(silentListening, earlier)
+        assertTrue(motion(CoreState.LISTENING, 0.9f) > motion(CoreState.LISTENING, 0f))
+    }
+
     @Test
     fun allPrimitivesStayWithinReasonableAlphaBounds() {
         for (state in CoreState.entries) {

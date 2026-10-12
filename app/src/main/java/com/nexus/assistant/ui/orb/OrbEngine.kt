@@ -1,6 +1,7 @@
 package com.nexus.assistant.ui.orb
 
 import com.nexus.assistant.core.local.CoreState
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.sin
@@ -159,28 +160,48 @@ object OrbRenderer {
 
     fun render(frame: OrbFrame, style: Int = 0): List<OrbPrimitive> {
         val t = frame.timeMs / 1000f
-        val level = frame.audioLevel.coerceIn(0f, 1f)
+        val measured = frame.audioLevel.coerceIn(0f, 1f)
         val state = frame.state
         val active = state != CoreState.IDLE && state != CoreState.ERROR
 
+        // Plafonné à 1 : plusieurs styles somment glow et niveau dans leurs
+        // alphas (0.60 + glow * 0.40), donc dépasser 1 saturerait le rendu.
         val glow = when (state) {
-            CoreState.IDLE -> 0.45f
-            CoreState.LISTENING -> 0.85f
-            CoreState.THINKING -> 0.95f
-            CoreState.SPEAKING -> 0.9f
+            CoreState.IDLE -> 0.62f
+            CoreState.LISTENING -> 0.95f
+            CoreState.THINKING -> 1f
+            CoreState.SPEAKING -> 0.95f
             CoreState.EXECUTING -> 1f
-            CoreState.ERROR -> 0.4f
+            CoreState.ERROR -> 0.5f
         }
 
-        // Rotation : Nexus « travaille » → plus rapide.
-        val speed = when (state) {
-            CoreState.THINKING, CoreState.EXECUTING -> 1.6f
-            CoreState.LISTENING -> 0.9f
-            CoreState.SPEAKING -> 0.7f
-            else -> 0.3f
+        // Rotation nettement plus franche ; la voix accélère encore le mouvement.
+        val baseSpeed = when (state) {
+            CoreState.THINKING, CoreState.EXECUTING -> 2.6f
+            CoreState.LISTENING -> 1.7f
+            CoreState.SPEAKING -> 1.3f
+            else -> 0.6f
         }
+        val speed = baseSpeed * (1f + measured * 0.7f)
 
-        val breathe = 1f + 0.03f * sin(t * (if (active) 4.5f else 2f)) + level * 0.08f
+        // Respiration : plus ample, et portée par le micro pendant l'écoute.
+        val beat = if (active) 4.8f else 2.6f
+        val breathe = 1f + 0.055f * sin(t * beat) + measured * 0.16f
+
+        // Vivacité : l'orbe ne doit jamais sembler figé. Quand aucune mesure
+        // micro n'est disponible (au repos, en réflexion, ou pendant la
+        // synthèse, qui n'expose pas d'amplitude), une pulsation VISUELLE prend
+        // le relais. Ce n'est pas une mesure audio, seulement une animation.
+        // Pendant l'écoute en revanche, seul le niveau réel compte : silence
+        // de l'utilisateur = orbe calme.
+        val lifePulse = when (state) {
+            CoreState.SPEAKING -> 0.42f + 0.50f * abs(sin(t * 6.3f)) * (0.65f + 0.35f * abs(sin(t * 1.7f)))
+            CoreState.THINKING, CoreState.EXECUTING -> 0.22f + 0.30f * (0.5f + 0.5f * sin(t * 2.4f))
+            CoreState.IDLE -> 0.12f + 0.20f * (0.5f + 0.5f * sin(t * 1.4f))
+            CoreState.ERROR -> 0.08f
+            CoreState.LISTENING -> measured
+        }
+        val level = maxOf(measured, lifePulse).coerceIn(0f, 1f)
 
         val env = OrbEnv(
             t = t,

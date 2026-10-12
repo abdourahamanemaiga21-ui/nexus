@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.assistant.ui.modern.NexusDesign
@@ -48,6 +49,13 @@ private val RootTab.icon: ImageVector
         RootTab.VISION -> Icons.Filled.Visibility
         RootTab.WEB -> Icons.Filled.Language
     }
+
+/**
+ * Espace vertical occupé par la barre flottante (hauteur de la barre + marge
+ * basse). Le contenu des onglets DOIT le réserver : sinon la barre recouvre
+ * ce qui touche le bas de l'écran (barre de saisie du Chat, contrôles vocaux).
+ */
+val NexusNavSpace: Dp = 78.dp
 
 /**
  * Barre de navigation arrondie et flottante : cinq entrées, l'entrée active

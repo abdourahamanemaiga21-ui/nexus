@@ -223,6 +223,8 @@ class NexusViewModel(
     fun stopAll() {
         runCatching { voice?.cancel() }
         runCatching { directTts?.stop() }
+        // STOP = arrêt franc : les messages en file ne partent pas tout seuls.
+        queuedTurns.clear()
         _ui.update { it.copy(busy = false, core = CoreState.IDLE) }
     }
 
@@ -251,20 +253,62 @@ class NexusViewModel(
         _ui.update { it.copy(reminders = store.snapshot.reminders) }
     }
 
+    /** Un tour utilisateur mis de côté : rien n'est perdu pendant qu'on travaille. */
+    private data class PendingTurn(
+        val text: String,
+        val fromVoice: Boolean,
+        val imageBase64: String?,
+    )
+
+    /** File locale des messages écrits pendant que Nexus est occupé. */
+    private val queuedTurns = ArrayDeque<PendingTurn>()
+    private var drainingQueue = false
+
+    val queuedCount: Int get() = queuedTurns.size
+
     fun send(raw: String, fromVoice: Boolean = false, imageBase64: String? = null) {
         val text = raw.trim()
         if (text.isEmpty() && imageBase64 == null) return
-        if (_ui.value.busy) return
         val locale = store.snapshot.settings.locale
+        val display = text.ifEmpty { if (locale == Locale.FR) "Que vois-tu ?" else "What do you see?" }
         val userLine = ChatLine(
             id = NexusStore.uuid(),
             fromUser = true,
-            text = text.ifEmpty { if (locale == Locale.FR) "Que vois-tu ?" else "What do you see?" },
+            text = display,
             imageDataBase64 = imageBase64,
         )
         store.addMessage(userLine)
         _ui.update { it.copy(messages = store.snapshot.messages, error = null) }
 
+        // Occupé : le message est affiché tout de suite et traité juste après.
+        if (_ui.value.busy) {
+            queuedTurns.addLast(PendingTurn(display, fromVoice, imageBase64))
+            return
+        }
+        processTurn(display, fromVoice, imageBase64)
+    }
+
+    /**
+     * Déroule la file locale dès que Nexus redevient libre. Les tours
+     * synchrones s'enchaînent ici ; un tour asynchrone (IA, météo) rappellera
+     * cette fonction en se terminant.
+     */
+    private fun drainQueue() {
+        if (drainingQueue || _ui.value.busy) return
+        drainingQueue = true
+        try {
+            while (true) {
+                val next = queuedTurns.removeFirstOrNull() ?: return
+                processTurn(next.text, next.fromVoice, next.imageBase64)
+                if (_ui.value.busy || _ui.value.core != CoreState.IDLE) return
+            }
+        } finally {
+            drainingQueue = false
+        }
+    }
+
+    private fun processTurn(text: String, fromVoice: Boolean, imageBase64: String?) {
+        val locale = store.snapshot.settings.locale
         val local = if (text.isNotEmpty() && imageBase64 == null) LocalIntentEngine.match(text, locale) else null
         when (local) {
             is LocalIntent.Stop -> {
@@ -286,7 +330,7 @@ class NexusViewModel(
             is LocalIntent.TapOn -> runScreenAction(fromVoice) { screen?.tapOn(local.label) == true }
             is LocalIntent.GlobalAction -> runScreenAction(fromVoice) { screen?.globalAction(local.kind) == true }
             is LocalIntent.AgentRun -> runAgent(local.goal, fromVoice)
-            null -> runCloud(userLine.text, fromVoice, imageBase64)
+            null -> runCloud(text, fromVoice, imageBase64)
         }
     }
 
@@ -712,7 +756,12 @@ class NexusViewModel(
     }
 
     private fun feedback(message: String) = onFeedback?.invoke(message)
-    private fun setCore(state: CoreState) = _ui.update { it.copy(core = state) }
+
+    private fun setCore(state: CoreState) {
+        _ui.update { it.copy(core = state) }
+        // Retour au repos : on peut traiter le message suivant de la file.
+        if (state == CoreState.IDLE) drainQueue()
+    }
 
     private val directTts: TTSManager? = tts
 

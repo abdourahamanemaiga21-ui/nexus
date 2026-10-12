@@ -114,8 +114,8 @@ fun VocalScreen(
             onPushToTalk = { startMic() },
         )
 
-        // Réserve l'espace de la barre de navigation flottante.
-        Spacer(Modifier.height(104.dp))
+        // La racine (NexusRoot) réserve déjà l'espace de la barre flottante.
+        Spacer(Modifier.height(8.dp))
     }
 }
 

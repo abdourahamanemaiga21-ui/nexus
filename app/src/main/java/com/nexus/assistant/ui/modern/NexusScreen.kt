@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
@@ -54,6 +57,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,6 +67,7 @@ import com.nexus.assistant.core.local.ChatLine
 import com.nexus.assistant.core.local.CoreState
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.core.local.MemoryFact
+import com.nexus.assistant.ui.orb.OrbStage
 import com.nexus.assistant.ui.orb.OrbStylePicker
 import java.io.File
 import java.text.SimpleDateFormat
@@ -80,8 +86,10 @@ fun NexusScreen(
     val ui by viewModel.ui.collectAsState()
     val voiceState by viewModel.voiceState.collectAsState()
     val voicePartial by viewModel.voicePartial.collectAsState()
+    val micLevel by viewModel.voiceLevel.collectAsState()
     val strings = copy(ui.settings.locale)
     val context = LocalContext.current
+    val listening = voiceState == com.nexus.assistant.voice.VoiceState.LISTENING
 
     viewModel.onShareChat = {
         val text = ui.messages.takeLast(20).joinToString("\n") { msg ->
@@ -123,12 +131,13 @@ fun NexusScreen(
         }
     }
 
+    // Les encarts système (barre d'état, barre de navigation) sont déjà
+    // réservés par NexusRoot : ici on ne gère que le clavier, pour ne pas
+    // décaler deux fois le contenu et laisser la barre de saisie visible.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(NexusDesign.Ink)
-            .statusBarsPadding()
-            .navigationBarsPadding()
             .imePadding(),
     ) {
         if (!ui.settings.onboarded) {
@@ -153,15 +162,18 @@ fun NexusScreen(
                     )
                 }
 
-                // Orbe Nexus au centre : états animés + statut + dictée vocale.
+                // Orbe Nexus : même moteur et même niveau d'animation que
+                // l'écran vocal (niveau micro réel + styles vivants).
                 OrbHero(
                     strings = strings,
-                    core = if (voiceState == com.nexus.assistant.voice.VoiceState.LISTENING) CoreState.LISTENING else ui.core,
+                    core = if (listening) CoreState.LISTENING else ui.core,
                     partial = voicePartial,
-                    listening = voiceState == com.nexus.assistant.voice.VoiceState.LISTENING,
+                    listening = listening,
                     onPress = ::startMic,
+                    onLongPress = { viewModel.setOrbPicker(true) },
                     style = ui.settings.orbStyle,
-                    themeIndex = ui.settings.orbTheme,
+                    audioLevel = if (listening) micLevel else 0f,
+                    expand = ui.messages.isEmpty(),
                 )
 
                 ChatThread(
@@ -171,9 +183,11 @@ fun NexusScreen(
                     modifier = Modifier.weight(1f),
                 )
 
+                // Barre de saisie : toujours utilisable, même pendant que
+                // Nexus réfléchit ou parle (le message est mis en file).
                 Composer(
                     strings = strings,
-                    enabled = !ui.busy,
+                    busy = ui.busy,
                     onSend = { viewModel.send(it) },
                     onMic = ::startMic,
                     onCommands = { viewModel.setPanel(Panel.COMMANDS) },
@@ -438,8 +452,11 @@ private fun OrbHero(
     partial: String,
     listening: Boolean,
     onPress: () -> Unit,
+    onLongPress: () -> Unit,
     style: Int,
-    themeIndex: Int,
+    audioLevel: Float,
+    /** true tant que la conversation est vide : l'orbe occupe alors la vedette. */
+    expand: Boolean,
 ) {
     Column(
         modifier = Modifier
@@ -447,7 +464,29 @@ private fun OrbHero(
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CoreOrb(state = core, size = 96.dp, onPress = onPress, style = style, themeIndex = themeIndex)
+        // Même moteur (OrbStage + registre de styles) que l'écran vocal :
+        // taille proche de celui-ci quand le fil est vide, puis orbe d'en-tête
+        // généreux dès qu'on discute.
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            // La borne en hauteur garantit qu'il reste toujours de la place
+            // au fil de discussion et à la barre de saisie.
+            val side = if (expand) {
+                minOf(maxWidth * 0.90f, 340.dp, maxHeight * 0.55f)
+            } else {
+                minOf(maxWidth * 0.55f, 200.dp, maxHeight * 0.45f)
+            }
+            OrbStage(
+                state = core,
+                audioLevel = audioLevel,
+                style = style,
+                onTap = onPress,
+                onLongPress = onLongPress,
+                modifier = Modifier.size(side),
+            )
+        }
         Spacer(Modifier.height(8.dp))
         val label = when (core) {
             CoreState.IDLE -> strings.stateIdle
@@ -611,12 +650,19 @@ private fun Bubble(line: ChatLine) {
 @Composable
 private fun Composer(
     strings: NexusCopy,
-    enabled: Boolean,
+    /** Nexus travaille : on peut écrire, l'envoi part dès qu'il a terminé. */
+    busy: Boolean,
     onSend: (String) -> Unit,
     onMic: () -> Unit,
     onCommands: () -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
+    fun submit() {
+        val message = text.trim()
+        if (message.isEmpty()) return
+        onSend(message)
+        text = ""
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -638,9 +684,10 @@ private fun Composer(
             value = text,
             onValueChange = { text = it },
             singleLine = true,
-            enabled = enabled,
             textStyle = TextStyle(fontSize = 14.sp, color = NexusDesign.Fg),
             cursorBrush = SolidColor(NexusDesign.Nexus),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, keyboardType = KeyboardType.Text),
+            keyboardActions = KeyboardActions(onSend = { submit() }),
             modifier = Modifier.weight(1f),
             decorationBox = { inner ->
                 Box(
@@ -657,19 +704,22 @@ private fun Composer(
         Box(
             modifier = Modifier
                 .size(46.dp)
-                .background(NexusDesign.Nexus.copy(alpha = 0.20f), CircleShape)
-                .border(1.dp, NexusDesign.NexusFocus, CircleShape)
+                .background(NexusDesign.Nexus.copy(alpha = if (busy) 0.10f else 0.20f), CircleShape)
+                .border(1.dp, if (busy) NexusDesign.Hairline else NexusDesign.NexusFocus, CircleShape)
                 .clickable {
-                    if (text.isNotBlank()) {
-                        onSend(text.trim())
-                        text = ""
-                    } else {
-                        onMic()
-                    }
+                    if (text.isNotBlank()) submit() else onMic()
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text(if (text.isNotBlank()) "↑" else "◎", fontSize = 20.sp, color = NexusDesign.NexusBright)
+            Text(
+                when {
+                    text.isNotBlank() -> "↑"
+                    busy -> "⋯"
+                    else -> "◎"
+                },
+                fontSize = 20.sp,
+                color = NexusDesign.NexusBright,
+            )
         }
     }
 }
