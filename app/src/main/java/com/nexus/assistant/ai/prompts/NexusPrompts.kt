@@ -56,6 +56,8 @@ Mode hors ligne :
         memories: List<String> = emptyList(),
         nowLocal: String = "",
         screenContext: String = "",
+        /** true quand la réponse sera lue à voix haute (style parlé). */
+        spokenStyle: Boolean = false,
     ): String {
         val localeLine = if (locale.equals("en", true)) {
             "Langue : anglais — réponds toujours en anglais."
@@ -79,7 +81,17 @@ Mode hors ligne :
         } else {
             ""
         }
-        return listOf(systemPrompt, localeLine, toneLine, nameLine, memoryLine, timeLine, screenLine)
+        val spokenLine = if (spokenStyle) {
+            "\nStyle parlé (ta réponse sera lue à voix haute) :\n" +
+                "- Phrases courtes et complètes, comme dans une vraie conversation.\n" +
+                "- Aucun markdown : pas d'astérisques, pas de listes à puces, pas de tableaux, pas de titres.\n" +
+                "- Pas d'emoji et pas de symboles à prononcer (écris « pour cent », « degrés », « racine carrée »).\n" +
+                "- Va droit au but : deux ou trois phrases suffisent pour une question simple.\n" +
+                "- Pas de préambule du genre « bien sûr » ni de conclusion qui répète la question."
+        } else {
+            ""
+        }
+        return listOf(systemPrompt, localeLine, toneLine, spokenLine, nameLine, memoryLine, timeLine, screenLine)
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
     }

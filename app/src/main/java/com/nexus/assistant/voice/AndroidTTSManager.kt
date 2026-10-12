@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.util.Locale
 
 /**
@@ -45,15 +46,17 @@ class AndroidTTSManager(appContext: Context) : TTSManager {
 
     override fun speak(text: String): Boolean {
         if (text.isBlank() || initStatus != TextToSpeech.SUCCESS) return false
-        // Repli silencieux si le français manque : la voix par défaut suffit.
-        try {
-            engine.setLanguage(Locale.FRENCH)
-        } catch (e: Exception) { /* voix par défaut */ }
 
+        // Le texte d'interface passe par SpokenText : markdown retiré, symboles
+        // prononçables. C'est ce qui évite la lecture « machine ». Si la
+        // préparation vide le texte, on lit l'original plutôt que rien.
+        val spoken = SpokenText.forSpeech(text).ifBlank { text }
+
+        applyProfile()
         speaking = true
-        armWatchdog(text.length)
+        armWatchdog(spoken.length)
         return try {
-            val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
+            val result = engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
             if (result == TextToSpeech.SUCCESS) {
                 true
             } else {
@@ -64,6 +67,80 @@ class AndroidTTSManager(appContext: Context) : TTSManager {
             finish()
             false
         }
+    }
+
+    // --- Profil vocal ---------------------------------------------------------
+
+    /** Voix choisie par l'utilisateur (null = voix par défaut du moteur). */
+    private var selectedVoice: Voice? = null
+    private var rate: Float = 1f
+    private var pitch: Float = 1f
+
+    /**
+     * Voix réellement installées, français d'abord puis les autres, triées par
+     * qualité décroissante. Les voix non francophones restent proposées : sur
+     * certains appareils, ce sont les seules voix naturelles disponibles.
+     */
+    override fun availableVoices(): List<TtsVoice> = try {
+        engine.voices
+            ?.map { voice -> voice.toInfo() }
+            ?.sortedWith(
+                compareByDescending<TtsVoice> { it.locale.startsWith("fr", ignoreCase = true) }
+                    .thenByDescending { it.quality },
+            )
+            .orEmpty()
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    override fun selectVoice(id: String): Boolean = try {
+        val voice = engine.voices?.firstOrNull { it.name == id } ?: return false
+        selectedVoice = voice
+        engine.voice = voice
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    override fun setSpeechRate(rate: Float) {
+        this.rate = rate.coerceIn(MIN_RATE, MAX_RATE)
+    }
+
+    override fun setSpeechPitch(pitch: Float) {
+        this.pitch = pitch.coerceIn(MIN_PITCH, MAX_PITCH)
+    }
+
+    /** Applique langue/voix/débit/hauteur avant chaque phrase lue. */
+    private fun applyProfile() {
+        try {
+            if (selectedVoice == null) engine.setLanguage(Locale.FRENCH)
+        } catch (e: Exception) { /* voix par défaut */ }
+        try {
+            engine.setSpeechRate(rate)
+            engine.setPitch(pitch)
+        } catch (e: Exception) { /* moteur sans réglage */ }
+    }
+
+    /** Convertit une voix du moteur en donnée affichable par l'UI. */
+    private fun Voice.toInfo(): TtsVoice {
+        val code = try {
+            locale.toLanguageTag()
+        } catch (e: Exception) {
+            locale.toString()
+        }
+        // « fr-fr-x-frd-local » → « frd-local » : libellé court et lisible.
+        val shortName = name
+            .split('-')
+            .dropWhile { it.length <= 2 || it.equals("x", ignoreCase = true) }
+            .joinToString("-")
+            .ifBlank { name }
+        return TtsVoice(
+            id = name,
+            label = "$shortName · $code",
+            locale = code,
+            quality = quality,
+            networkRequired = try { isNetworkConnectionRequired } catch (e: Exception) { false },
+        )
     }
 
     override fun stop() {
@@ -111,5 +188,9 @@ class AndroidTTSManager(appContext: Context) : TTSManager {
 
     private companion object {
         const val UTTERANCE_ID = "nexus_response"
+        const val MIN_RATE = 0.5f
+        const val MAX_RATE = 1.6f
+        const val MIN_PITCH = 0.7f
+        const val MAX_PITCH = 1.4f
     }
 }

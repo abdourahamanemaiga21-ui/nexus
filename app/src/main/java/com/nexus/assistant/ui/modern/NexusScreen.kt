@@ -229,6 +229,12 @@ fun NexusScreen(
                 onSmartOffline = { viewModel.setSmartOffline(it) },
                 voiceConversation = ui.settings.voiceConversation,
                 onVoiceConversation = { viewModel.setVoiceConversation(it) },
+                voices = rememberVoices(viewModel, ui.settings.ttsVoice),
+                selectedVoice = ui.settings.ttsVoice,
+                onVoice = { viewModel.setVoice(it) },
+                voiceRate = ui.settings.ttsRate,
+                onVoiceRate = { viewModel.setVoiceRate(it) },
+                onPreviewVoice = { viewModel.previewVoice() },
                 orbStyle = ui.settings.orbStyle,
                 onOpenOrbStyle = { viewModel.setOrbPicker(true) },
                 orbTheme = ui.settings.orbTheme,
@@ -313,6 +319,18 @@ internal fun exportChat(context: android.content.Context, ui: NexusViewModel.UiS
 }
 
 /* ---------------------------------- Onboarding --------------------------- */
+
+/**
+ * Catalogue des voix installées, lu une fois par moteur TTS puis mémorisé :
+ * l'interrogation du moteur est coûteuse et n'a pas à se répéter à chaque
+ * recomposition des réglages.
+ */
+@Composable
+private fun rememberVoices(
+    viewModel: NexusViewModel,
+    selectedVoice: String,
+): List<com.nexus.assistant.voice.TtsVoice> =
+    remember(selectedVoice) { viewModel.availableVoices() }
 
 @Composable
 internal fun Onboarding(strings: NexusCopy, onEnter: (String) -> Unit) {

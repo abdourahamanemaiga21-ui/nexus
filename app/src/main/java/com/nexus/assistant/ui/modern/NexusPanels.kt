@@ -36,6 +36,7 @@ import com.nexus.assistant.core.local.NoteItem
 import com.nexus.assistant.core.local.Personality
 import com.nexus.assistant.core.local.ReminderItem
 import com.nexus.assistant.core.local.VoiceMode
+import com.nexus.assistant.voice.TtsVoice
 
 /** En-tête commun des panneaux (zip : header + bouton fermer). */
 @Composable
@@ -131,6 +132,12 @@ fun SettingsPanel(
     onSmartOffline: (Boolean) -> Unit,
     voiceConversation: Boolean,
     onVoiceConversation: (Boolean) -> Unit,
+    voices: List<TtsVoice>,
+    selectedVoice: String,
+    onVoice: (String) -> Unit,
+    voiceRate: Float,
+    onVoiceRate: (Float) -> Unit,
+    onPreviewVoice: () -> Unit,
     orbStyle: Int,
     onOpenOrbStyle: () -> Unit,
     orbTheme: Int,
@@ -326,6 +333,16 @@ fun SettingsPanel(
                 }
             }
 
+            VoicePanel(
+                french = locale == Locale.FR,
+                voices = voices,
+                selectedVoice = selectedVoice,
+                onVoice = onVoice,
+                rate = voiceRate,
+                onRate = onVoiceRate,
+                onPreview = onPreviewVoice,
+            )
+
             OrbStylePanel(
                 style = orbStyle,
                 theme = orbTheme,
@@ -339,6 +356,128 @@ fun SettingsPanel(
             PanelAction(strings.clearMemory) { onClearMemory() }
             Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Voix de synthèse : plusieurs voix + débit                                    */
+/* -------------------------------------------------------------------------- */
+
+@Composable
+private fun VoicePanel(
+    french: Boolean,
+    voices: List<TtsVoice>,
+    selectedVoice: String,
+    onVoice: (String) -> Unit,
+    rate: Float,
+    onRate: (Float) -> Unit,
+    onPreview: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            if (french) "VOIX DE NEXUS" else "NEXUS VOICE",
+            style = NexusDesign.SectionStyle,
+        )
+        Text(
+            if (french) "Choisis une voix, écoute un aperçu, règle le débit."
+            else "Pick a voice, listen to a preview, set the pace.",
+            fontSize = 12.sp,
+            color = NexusDesign.Dim,
+        )
+
+        // Voix par défaut du système.
+        VoiceRow(
+            label = if (french) "Voix par défaut du téléphone" else "Phone default voice",
+            selected = selectedVoice.isBlank(),
+            onClick = { onVoice("") },
+        )
+
+        // Voix réellement installées (français d'abord).
+        voices.take(8).forEach { voice ->
+            VoiceRow(
+                label = voice.label + if (voice.networkRequired) (if (french) " · réseau" else " · network") else "",
+                selected = selectedVoice == voice.id,
+                onClick = { onVoice(voice.id) },
+            )
+        }
+
+        if (voices.isEmpty()) {
+            Text(
+                if (french) "Aucune voix supplémentaire installée : installe-les dans les réglages de synthèse vocale d'Android."
+                else "No extra voice installed: install them in Android text-to-speech settings.",
+                fontSize = 11.sp,
+                color = NexusDesign.Dim,
+            )
+        }
+
+        // Débit de lecture : lent / naturel / rapide.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                0.85f to (if (french) "Posée" else "Calm"),
+                0.98f to (if (french) "Naturelle" else "Natural"),
+                1.15f to (if (french) "Rapide" else "Fast"),
+            ).forEach { (value, label) ->
+                val active = kotlin.math.abs(rate - value) < 0.02f
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(
+                            if (active) NexusDesign.Nexus.copy(alpha = 0.20f) else NexusDesign.Raised,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .border(
+                            1.dp,
+                            if (active) NexusDesign.NexusFocus else NexusDesign.Hairline,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onRate(value) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        fontSize = 12.sp,
+                        color = if (active) NexusDesign.NexusBright else NexusDesign.Fg,
+                    )
+                }
+            }
+        }
+
+        PanelAction(if (french) "🔊 Écouter un aperçu" else "🔊 Hear a preview") { onPreview() }
+    }
+}
+
+@Composable
+private fun VoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                if (selected) NexusDesign.Nexus.copy(alpha = 0.12f) else NexusDesign.Raised,
+                RoundedCornerShape(10.dp),
+            )
+            .border(
+                1.dp,
+                if (selected) NexusDesign.NexusFocus else NexusDesign.Hairline,
+                RoundedCornerShape(10.dp),
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            fontSize = 13.sp,
+            color = NexusDesign.Fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            if (selected) "✓" else "",
+            fontSize = 14.sp,
+            color = NexusDesign.NexusBright,
+        )
     }
 }
 

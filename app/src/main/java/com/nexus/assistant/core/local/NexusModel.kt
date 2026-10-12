@@ -123,6 +123,13 @@ data class NexusSettings(
      * l'utilisateur le demande (bouton du rond des ondes).
      */
     val voiceConversation: Boolean = false,
+    /**
+     * Voix de synthèse choisie (identifiant du moteur TTS) ; vide = voix par
+     * défaut du système. Le catalogue est fourni par l'appareil.
+     */
+    val ttsVoice: String = "",
+    /** Débit de lecture : 1.0 = naturelle, ~0.95 = plus posée. */
+    val ttsRate: Float = 0.98f,
     /** Basculement automatique en ligne/hors ligne (réponses locales sans réseau). */
     val smartOffline: Boolean = true,
     /** Style de l'orbe : index dans le registre ui/orb.OrbStyles (0 = halo). */

@@ -211,6 +211,52 @@ class NexusViewModel(
         val u = f(store.snapshot.settings)
         store.updateSettings(u)
         _ui.update { it.copy(settings = u) }
+        applyVoiceProfile(u)
+    }
+
+    // --- Voix de synthèse ------------------------------------------------------
+
+    /** Voix installées sur l'appareil (français d'abord). */
+    fun availableVoices(): List<com.nexus.assistant.voice.TtsVoice> =
+        runCatching { directTts?.availableVoices().orEmpty() }.getOrDefault(emptyList())
+
+    /** Voix réellement appliquée par le moteur (vide = défaut du système). */
+    fun currentVoiceId(): String = store.snapshot.settings.ttsVoice
+
+    /**
+     * Applique la voix choisie et le débit au moteur TTS. Appelé à chaque
+     * changement de réglage : le choix prend effet immédiatement.
+     */
+    private fun applyVoiceProfile(settings: NexusSettings) {
+        val engine = directTts ?: return
+        runCatching {
+            engine.setSpeechRate(settings.ttsRate)
+            engine.setSpeechPitch(1f)
+            if (settings.ttsVoice.isNotBlank()) engine.selectVoice(settings.ttsVoice)
+        }
+    }
+
+    /** Choisit une voix de synthèse (identifiant du catalogue). */
+    fun setVoice(voiceId: String) = patchSettings { it.copy(ttsVoice = voiceId) }
+
+    /** Débit de lecture (0.5 lent → 1.6 rapide). */
+    fun setVoiceRate(rate: Float) = patchSettings { it.copy(ttsRate = rate.coerceIn(0.6f, 1.4f)) }
+
+    /**
+     * Fait écouter un court aperçu avec la voix et le débit courants : c'est le
+     * seul moyen honnête de choisir une voix sans quitter les réglages.
+     */
+    fun previewVoice(sample: String? = null) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        val text = sample ?: if (fr) {
+            "Salut, c'est Nexus. Voilà comment je parle quand je te réponds."
+        } else {
+            "Hi, this is Nexus. This is how I sound when I answer you."
+        }
+        runCatching {
+            voice?.stopSpeaking()
+            directTts?.speak(text)
+        }
     }
     fun setLocale(l: Locale) = patchSettings { it.copy(locale = l) }
     fun setPersonality(p: Personality) = patchSettings { it.copy(personality = p) }
@@ -492,6 +538,8 @@ class NexusViewModel(
                     memories = store.snapshot.memories.map { it.fact },
                     nowLocal = nowLabel(),
                     screenContext = screenContextForPrompt(maxChars = 400),
+                    // Réponse destinée à être écoutée : phrases parlables.
+                    spokenStyle = fromVoice || settings.voiceMode != VoiceMode.NEVER,
                 ) + (if (isProfessor(text)) "\n\n[Votre utilisateur est en mode professeur : répondez comme un professeur patient et clair, adapté au niveau de l'élève.]" else ""),
                 imageBase64 = imageBase64,
                 imageMime = if (imageBase64 != null) "image/jpeg" else null,
@@ -902,6 +950,12 @@ class NexusViewModel(
     }
 
     private val directTts: TTSManager? = tts
+
+    init {
+        // Le moteur TTS est maintenant disponible : la voix et le débit
+        // mémorisés prennent effet dès le démarrage (pas au premier réglage).
+        applyVoiceProfile(store.snapshot.settings)
+    }
 
     private var voiceCallback: ((Boolean) -> Unit)? = null
     private var voiceReply: String? = null
