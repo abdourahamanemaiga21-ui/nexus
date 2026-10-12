@@ -26,8 +26,12 @@ sealed interface VoiceEvent {
     /** Texte final reconnu (équivaut à une frappe utilisateur validée). */
     data class FinalResult(val text: String) : VoiceEvent
 
-    /** Échec STT typé avec un message déjà compréhensible pour l'utilisateur. */
-    data class SttError(val userMessage: String) : VoiceEvent
+    /**
+     * Échec STT typé avec un message déjà compréhensible pour l'utilisateur.
+     * [noSpeech] distingue « personne n'a parlé » (silence : en conversation
+     * continue on relance une fois) d'une vraie erreur (micro, réseau...).
+     */
+    data class SttError(val userMessage: String, val noSpeech: Boolean = false) : VoiceEvent
 
     /** L'utilisateur ou le moteur a terminé l'écoute sans résultat final. */
     data object ListeningStopped : VoiceEvent

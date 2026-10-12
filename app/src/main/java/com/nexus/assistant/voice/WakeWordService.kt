@@ -19,35 +19,56 @@ import androidx.core.content.ContextCompat
  * de conversation (l'écoute fine et la réponse sont gérées par la session
  * vocale existante). Service premier plan discret, activé depuis les
  * réglages — jamais de démarrage caché.
+ *
+ * Anti-boucle (correctif) : les redémarrages sont **retardés progressivement**
+ * quand la reconnaissance échoue en rafale (moteur occupé, micro pris par une
+ * autre app, réseau...), au lieu de relancer toutes les 400 ms en boucle
+ * serrée. Le mot-clé déclenché une fois libère immédiatement le micro (le
+ * reconnaisseur est détruit **avant** d'ouvrir l'app) : la session vocale de
+ * l'application peut donc écouter sans attendre.
  */
 class WakeWordService : android.app.Service() {
 
     private var recognizer: SpeechRecognizer? = null
+
+    /** Échecs consécutifs : sert à espacer les redémarrages. */
+    private var failures: Int = 0
+
+    /** Empêche deux déclenchements pour une même phrase. */
+    private var triggerHandled: Boolean = false
 
     private val listener = object : RecognitionListener {
         override fun onPartialResults(partialResults: Bundle?) {
             val words = partialResults
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 .orEmpty().joinToString(" ").lowercase()
-            if (WAKE_WORDS.any { words.contains(it) }) {
+            if (!triggerHandled && WAKE_WORDS.any { words.contains(it) }) {
+                triggerHandled = true
+                failures = 0
                 WakeWordState.lastTrigger = System.currentTimeMillis()
+                // Micro rendu AVANT d'ouvrir l'app : la session vocale de
+                // l'application doit pouvoir démarrer son écoute tout de suite.
+                stopRecognizer()
+                handler?.removeCallbacks(loop)
                 openApp()
             }
         }
 
-        override fun onResults(results: Bundle?) = restart()
+        override fun onResults(results: Bundle?) = restart(failed = false)
         override fun onReadyForSpeech(params: Bundle?) = Unit
         override fun onBeginningOfSpeech() = Unit
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() = Unit
-        override fun onError(error: Int) = restart()
+        override fun onError(error: Int) = restart(failed = true)
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
     }
 
     private fun startListeningLoop() {
+        if (paused) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
         stopRecognizer()
+        triggerHandled = false
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(listener)
             startListening(
@@ -59,9 +80,19 @@ class WakeWordService : android.app.Service() {
         }
     }
 
-    private fun restart() {
+    /**
+     * Programme la reprise de l'écoute. Un succès repart vite (400 ms) ; chaque
+     * échec consécutif ajoute de l'attente, jusqu'à [MAX_BACKOFF_MILLIS].
+     */
+    private fun restart(failed: Boolean) {
+        if (failed) failures = (failures + 1).coerceAtMost(6) else failures = 0
+        val delay = if (failed) {
+            (BASE_RESTART_MILLIS * (1L shl minOf(failures, 3))).coerceAtMost(MAX_BACKOFF_MILLIS)
+        } else {
+            BASE_RESTART_MILLIS
+        }
         handler?.removeCallbacks(loop)
-        handler?.postDelayed(loop, 400)
+        handler?.postDelayed(loop, delay)
     }
 
     private val loop = Runnable { startListeningLoop() }
@@ -87,6 +118,7 @@ class WakeWordService : android.app.Service() {
         super.onCreate()
         handler = android.os.Handler(android.os.Looper.getMainLooper())
         running = true
+        instance = this
         WakeWordState.enabled = true
     }
 
@@ -104,21 +136,66 @@ class WakeWordService : android.app.Service() {
 
     override fun onDestroy() {
         running = false
+        instance = null
         WakeWordState.enabled = false
         handler?.removeCallbacks(loop)
         stopRecognizer()
         super.onDestroy()
     }
 
+    /**
+     * Suspend l'écoute (Nexus passe au premier plan) : le micro est rendu à la
+     * session vocale de l'application, qui gère la conversation. Sans cela, les
+     * deux moteurs se disputeraient le micro — l'un des deux échouerait en
+     * boucle, ce qui donnait l'impression d'une activation qui clignote.
+     */
+    fun pauseListening() {
+        paused = true
+        handler?.removeCallbacks(loop)
+        stopRecognizer()
+    }
+
+    /** Reprend l'écoute (Nexus repasse en arrière-plan). */
+    fun resumeListening() {
+        paused = false
+        triggerHandled = false
+        failures = 0
+        handler?.removeCallbacks(loop)
+        handler?.post(loop)
+    }
+
+    private var paused: Boolean = false
+
     override fun onBind(intent: Intent?): android.os.IBinder? = null
 
     companion object {
         private const val ID = 2
+
+        /** Reprise rapide après une écoute terminée normalement. */
+        private const val BASE_RESTART_MILLIS = 400L
+
+        /** Plafond d'attente entre deux tentatives après des échecs répétés. */
+        private const val MAX_BACKOFF_MILLIS = 4_000L
+
         val WAKE_WORDS = listOf("nexus", "néxus", "next up")
 
         @Volatile
         var running: Boolean = false
             private set
+
+        /** Instance vivante du service (null quand il ne tourne pas). */
+        @Volatile
+        private var instance: WakeWordService? = null
+
+        /** Suspend l'écoute pendant que l'application est au premier plan. */
+        fun pause() {
+            instance?.pauseListening()
+        }
+
+        /** Reprend l'écoute quand l'application passe en arrière-plan. */
+        fun resume() {
+            instance?.resumeListening()
+        }
 
         fun start(context: Context) {
             try {

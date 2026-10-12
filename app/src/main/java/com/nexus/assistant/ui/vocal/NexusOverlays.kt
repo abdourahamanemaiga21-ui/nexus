@@ -76,6 +76,8 @@ fun NexusOverlayHost(
             onWakeWord = { viewModel.setWakeWord(it) },
             smartOffline = ui.settings.smartOffline,
             onSmartOffline = { viewModel.setSmartOffline(it) },
+            voiceConversation = ui.settings.voiceConversation,
+            onVoiceConversation = { viewModel.setVoiceConversation(it) },
             orbStyle = ui.settings.orbStyle,
             onOpenOrbStyle = { viewModel.setOrbPicker(true) },
             orbTheme = ui.settings.orbTheme,

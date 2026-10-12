@@ -46,6 +46,9 @@ fun VocalScreen(
     val voiceState by viewModel.voiceState.collectAsState()
     val network by viewModel.connection.collectAsState()
     val aiHealth by viewModel.aiHealth.collectAsState()
+    // État RÉEL de la conversation continue (pas seulement le réglage mémorisé).
+    val conversationActive by (viewModel.voice?.conversation ?: kotlinx.coroutines.flow.MutableStateFlow(false))
+        .collectAsState()
     val french = ui.settings.locale == Locale.FR
     val context = LocalContext.current
 
@@ -71,7 +74,8 @@ fun VocalScreen(
             context,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) viewModel.voice?.startListening() else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        // Conversation continue réglée : le micro reste ouvert après la réponse.
+        if (granted) viewModel.startVoiceInput() else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     Column(
@@ -108,10 +112,10 @@ fun VocalScreen(
         VocalStateLabel(core, french)
 
         VocalControls(
-            continuousActive = ui.settings.wakeWord,
+            continuousActive = conversationActive,
             listening = listening,
             onStop = { viewModel.stopAll() },
-            onToggleContinuous = { viewModel.setWakeWord(!ui.settings.wakeWord) },
+            onToggleContinuous = { viewModel.toggleVoiceConversation() },
             onPushToTalk = { startMic() },
         )
 

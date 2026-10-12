@@ -88,7 +88,7 @@ class AndroidSpeechEngine(
 
             override fun onError(error: Int) {
                 listening = false
-                listener?.invoke(VoiceEvent.SttError(errorMessage(error)))
+                listener?.invoke(VoiceEvent.SttError(errorMessage(error), noSpeech = isNoSpeech(error)))
             }
         })
 
@@ -131,6 +131,10 @@ class AndroidSpeechEngine(
     }
 
     override fun dispose() = cancelListening()
+
+    /** true quand l'erreur signifie simplement « je n'ai rien entendu ». */
+    private fun isNoSpeech(error: Int): Boolean =
+        error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
 
     /** Messages lisibles, jamais de code brut ni de stack trace. */
     private fun errorMessage(error: Int): String = when (error) {

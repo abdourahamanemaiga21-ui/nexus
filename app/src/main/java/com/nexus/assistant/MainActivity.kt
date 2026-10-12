@@ -91,6 +91,9 @@ class MainActivity : ComponentActivity() {
                 }
                 val tts = AndroidTTSManager(appContext)
 
+                // Interruption vocale : le micro surveille pendant que Nexus parle.
+                val bargeIn = com.nexus.assistant.voice.AndroidBargeInMonitor(appContext)
+
                 return NexusViewModel(
                     ai = ai,
                     store = store,
@@ -98,6 +101,7 @@ class MainActivity : ComponentActivity() {
                     screen = screen,
                     tts = tts,
                     speechEngine = speechEngine,
+                    bargeIn = bargeIn,
                     // Pastille de connexion de l'écran vocal : réseau réel + clé IA.
                     networkSource = ConnectionMonitor(appContext),
                     aiConfigured = { keyStore.hasApiKey("gemini") },
@@ -108,6 +112,21 @@ class MainActivity : ComponentActivity() {
 
     private val askNotif =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /**
+     * Nexus au premier plan : le service de mot-clé libère le micro pour que
+     * la session vocale de l'application puisse écouter sans compétition.
+     * En arrière-plan, le mot-clé reprend la main.
+     */
+    override fun onStart() {
+        super.onStart()
+        com.nexus.assistant.voice.WakeWordService.pause()
+    }
+
+    override fun onStop() {
+        com.nexus.assistant.voice.WakeWordService.resume()
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

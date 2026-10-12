@@ -1,5 +1,8 @@
 package com.nexus.assistant.voice
 
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
 /**
  * Orchestrateur de la session vocale : branché sur le [VoiceChatBridge] (lui-même
  * branché sur le ChatViewModel existant), il ne connaît ni Gemini ni NexusBrain —
@@ -19,7 +22,29 @@ class VoiceSession(
     private val speechEngine: SpeechEngine,
     private val tts: TTSManager,
     private val bridge: VoiceChatBridge,
+    /**
+     * Surveillance du micro pendant la synthèse : dès que l'utilisateur
+     * reprend la parole, Nexus se tait et écoute (interruption vocale).
+     * [NoBargeInMonitor] = pas d'interruption vocale (appareil sans micro).
+     */
+    private val bargeIn: BargeInMonitor = NoBargeInMonitor,
 ) {
+
+    /**
+     * Conversation continue activée (comme un appel téléphonique) : après
+     * chaque réponse parlée, l'écoute reprend toute seule, sans que
+     * l'utilisateur ait à toucher le moindre bouton.
+     */
+    private val _conversation = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val conversation: kotlinx.coroutines.flow.StateFlow<Boolean> = _conversation
+
+    /** Portée des temporisations vocales (annulée à la libération). */
+    private val scope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+    )
+
+    /** Pauses silencieuses consécutives en conversation continue. */
+    private var silentTurns: Int = 0
 
     /** État courant exposé à l'UI. */
     private val _state = kotlinx.coroutines.flow.MutableStateFlow(VoiceState.IDLE)
@@ -49,6 +74,20 @@ class VoiceSession(
         speechEngine.listener = ::onVoiceEvent
     }
 
+    /** Démarre (ou reprend) la conversation continue et écoute immédiatement. */
+    fun startConversation(): Boolean {
+        _conversation.value = true
+        silentTurns = 0
+        return startListening()
+    }
+
+    /** Interrompt la conversation continue : Nexus redevient à la demande. */
+    fun stopConversation() {
+        _conversation.value = false
+        stopBargeIn()
+        if (_state.value == VoiceState.LISTENING) speechEngine.stopListening()
+    }
+
     /**
      * Démarre une session d'écoute. Interrompt proprement toute session en cours
      * (TTS en lecture → arrêt ; écoute déjà active → no-op).
@@ -57,6 +96,10 @@ class VoiceSession(
      */
     fun startListening(): Boolean {
         _error.value = null
+
+        // Jamais parler et écouter en même temps : le micro doit être libre
+        // pour la reconnaissance, donc la surveillance d'interruption s'arrête.
+        stopBargeIn()
 
         // Interruption : Nexus parle → couper la voix avant d'écouter.
         if (_state.value == VoiceState.SPEAKING) tts.stop()
@@ -88,6 +131,7 @@ class VoiceSession(
 
     /** Arrête la lecture TTS en cours (retour IDLE via le callback TTS). */
     fun stopSpeaking() {
+        stopBargeIn()
         if (_state.value == VoiceState.SPEAKING) tts.stop()
     }
 
@@ -98,9 +142,12 @@ class VoiceSession(
 
     /** Annulation totale : STT + TTS + état, sans événements résiduels. */
     fun cancel() {
+        _conversation.value = false
+        stopBargeIn()
         speechEngine.cancelListening()
         tts.stop()
         processing = false
+        silentTurns = 0
         _partial.value = ""
         _level.value = 0f
         _state.value = VoiceState.IDLE
@@ -111,6 +158,8 @@ class VoiceSession(
         speechEngine.listener = null
         tts.onFinished = null
         cancel()
+        scope.cancel()
+        bargeIn.dispose()
         tts.release()
         speechEngine.dispose()
     }
@@ -136,8 +185,10 @@ class VoiceSession(
                     // Silence ou reconnaissance vide : pas de message fantôme.
                     _state.value = VoiceState.IDLE
                     _error.value = "Je n'ai pas compris."
+                    onSilentTurn()
                     return
                 }
+                silentTurns = 0
                 processing = true
                 _state.value = VoiceState.THINKING
                 // Chemin unique : le texte reconnu entre dans la conversation
@@ -145,14 +196,20 @@ class VoiceSession(
                 bridge.submit(text) { success ->
                     processing = false
                     if (success) {
-                        _state.value = VoiceState.SPEAKING
                         val spoken = bridge.lastAssistantText
                         if (spoken != null) {
+                            _state.value = VoiceState.SPEAKING
                             tts.speak(spoken)
                             // Si le TTS est indisponible, on ne reste pas en SPEAKING.
-                            if (!tts.isSpeaking()) _state.value = VoiceState.IDLE
+                            if (!tts.isSpeaking()) {
+                                _state.value = VoiceState.IDLE
+                                onSpeakingEnded()
+                            } else {
+                                startBargeIn()
+                            }
                         } else {
                             _state.value = VoiceState.IDLE
+                            onSpeakingEnded()
                         }
                     } else {
                         // Échec IA (réseau, quota...) : message déjà affiché
@@ -160,13 +217,29 @@ class VoiceSession(
                         _state.value = VoiceState.ERROR
                         _error.value = bridge.lastError ?: "Une erreur est survenue. Réessaie."
                         _state.value = VoiceState.IDLE
+                        // En conversation continue, on prévient en plus que la
+                        // boucle s'arrête (sans effacer l'erreur réelle).
+                        if (_conversation.value) {
+                            endConversation(
+                                "${_error.value} Conversation en pause : touche le micro pour reprendre.",
+                            )
+                        }
                     }
                 }
             }
 
             is VoiceEvent.SttError -> {
                 processing = false
-                fail(event.userMessage)
+                if (event.noSpeech) {
+                    // Personne n'a parlé : en conversation continue on réécoute
+                    // une fois, puis on rend la main (jamais de boucle d'écoute).
+                    _error.value = event.userMessage
+                    _state.value = VoiceState.IDLE
+                    onSilentTurn()
+                } else {
+                    fail(event.userMessage)
+                    endConversation(null)
+                }
             }
 
             is VoiceEvent.ListeningStopped -> {
@@ -176,14 +249,22 @@ class VoiceSession(
             }
 
             is VoiceEvent.TtsFinished -> {
-                if (_state.value == VoiceState.SPEAKING) _state.value = VoiceState.IDLE
+                stopBargeIn()
+                if (_state.value == VoiceState.SPEAKING) {
+                    _state.value = VoiceState.IDLE
+                    onSpeakingEnded()
+                }
             }
 
             is VoiceEvent.TtsError -> {
                 // La réponse reste visible dans la conversation ; la voix échoue
                 // sans casser le flux : retour IDLE.
+                stopBargeIn()
                 _error.value = event.userMessage
-                if (_state.value == VoiceState.SPEAKING) _state.value = VoiceState.IDLE
+                if (_state.value == VoiceState.SPEAKING) {
+                    _state.value = VoiceState.IDLE
+                    onSpeakingEnded()
+                }
             }
 
             is VoiceEvent.RmsLevel -> {
@@ -201,5 +282,72 @@ class VoiceSession(
         _error.value = message
         _state.value = VoiceState.ERROR
         _state.value = VoiceState.IDLE
+    }
+
+    // --- Interruption vocale (barge-in) ------------------------------------
+
+    /**
+     * Surveille le micro pendant que Nexus parle. Désactivé si le micro n'est
+     * pas autorisé ou si l'appareil ne sait pas surveiller : dans ce cas, il
+     * reste toujours le bouton STOP et le bouton micro.
+     */
+    private fun startBargeIn() {
+        if (!bargeIn.isAvailable) return
+        if (!speechEngine.hasMicrophonePermission) return
+        bargeIn.start { onUserStartedSpeaking() }
+    }
+
+    private fun stopBargeIn() = bargeIn.stop()
+
+    /**
+     * L'utilisateur a repris la parole pendant la réponse : Nexus se tait
+     * immédiatement et écoute — jamais parler et écouter en même temps.
+     * Appelé sur le thread principal par le moniteur.
+     */
+    private fun onUserStartedSpeaking() {
+        if (_state.value != VoiceState.SPEAKING) return
+        // tts.stop() route l'événement de fin, ce qui libère l'état.
+        tts.stop()
+        if (_state.value == VoiceState.SPEAKING) _state.value = VoiceState.IDLE
+        _partial.value = ""
+        startListening()
+    }
+
+    /** Fin d'une réponse parlée : en conversation continue, on réécoute. */
+    private fun onSpeakingEnded() {
+        if (!_conversation.value) return
+        scope.launch {
+            kotlinx.coroutines.delay(CONVERSATION_PAUSE_MS)
+            if (_conversation.value && _state.value == VoiceState.IDLE) startListening()
+        }
+    }
+
+    /** Tour silencieux (rien reconnu) : une relance, puis on rend la main. */
+    private fun onSilentTurn() {
+        if (!_conversation.value) return
+        silentTurns++
+        if (silentTurns >= MAX_SILENT_TURNS) {
+            endConversation(
+                "Conversation terminée : je n'ai rien entendu. Touche le micro pour reprendre.",
+            )
+            return
+        }
+        onSpeakingEnded()
+    }
+
+    /** Sort de la conversation continue avec un message optionnel. */
+    private fun endConversation(message: String?) {
+        _conversation.value = false
+        silentTurns = 0
+        stopBargeIn()
+        if (message != null) _error.value = message
+    }
+
+    private companion object {
+        /** Petite pause avant de réécouter : évite de couper la fin du souffle. */
+        const val CONVERSATION_PAUSE_MS = 350L
+
+        /** Tours silencieux tolérés avant de sortir de la conversation continue. */
+        const val MAX_SILENT_TURNS = 2
     }
 }

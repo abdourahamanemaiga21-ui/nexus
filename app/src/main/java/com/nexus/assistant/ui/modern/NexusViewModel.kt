@@ -65,6 +65,8 @@ class NexusViewModel(
     speechEngine: SpeechEngine? = null,
     /** Source d'état réseau (écran vocal). Null → considéré en ligne (tests). */
     private val networkSource: NetworkStatusSource? = null,
+    /** Surveillance du micro pendant la synthèse (interruption vocale). */
+    bargeIn: com.nexus.assistant.voice.BargeInMonitor = com.nexus.assistant.voice.NoBargeInMonitor,
     /** Une clé du fournisseur IA est-elle configurée ? (pastille verte). */
     private val aiConfigured: () -> Boolean = { false },
 ) : ViewModel(), VoiceChatBridge {
@@ -97,7 +99,7 @@ class NexusViewModel(
 
     val voice: VoiceSession? = speechEngine?.let { engine ->
         tts?.let { manager ->
-            VoiceSession(engine, VoiceGateTts(manager) { shouldSpeakVoiceTurn() }, this)
+            VoiceSession(engine, VoiceGateTts(manager) { shouldSpeakVoiceTurn() }, this, bargeIn)
         }
     }
 
@@ -225,6 +227,22 @@ class NexusViewModel(
         onWakeWordService?.invoke(on)
     }
 
+    /**
+     * Conversation vocale continue (comme un appel) : le réglage est mémorisé,
+     * et si la voix est disponible on démarre immédiatement l'écoute.
+     */
+    fun setVoiceConversation(on: Boolean) {
+        patchSettings { it.copy(voiceConversation = on) }
+        if (on) {
+            runCatching { voice?.startConversation() }
+        } else {
+            runCatching { voice?.stopConversation() }
+        }
+    }
+
+    /** Bascule la conversation continue depuis l'écran vocal. */
+    fun toggleVoiceConversation() = setVoiceConversation(!store.snapshot.settings.voiceConversation)
+
     /** Basculement intelligent en ligne/hors ligne. */
     fun setSmartOffline(on: Boolean) = patchSettings { it.copy(smartOffline = on) }
 
@@ -244,7 +262,23 @@ class NexusViewModel(
      * Arrête tout ce qui est en cours : écoute du micro, synthèse vocale et
      * indicateur d'occupation. Branché sur le bouton STOP de l'écran vocal.
      */
+    /**
+     * Démarre l'entrée vocale selon le réglage : conversation continue (le
+     * micro reste ouvert) ou écoute ponctuelle (appui sur le micro).
+     */
+    fun startVoiceInput(): Boolean =
+        try {
+            if (store.snapshot.settings.voiceConversation) {
+                voice?.startConversation() ?: false
+            } else {
+                voice?.startListening() ?: false
+            }
+        } catch (_: Exception) {
+            false
+        }
+
     fun stopAll() {
+        runCatching { voice?.stopConversation() }
         runCatching { voice?.cancel() }
         runCatching { directTts?.stop() }
         // STOP = arrêt franc : les messages en file ne partent pas tout seuls.

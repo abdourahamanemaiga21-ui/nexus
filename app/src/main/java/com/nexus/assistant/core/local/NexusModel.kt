@@ -116,6 +116,13 @@ data class NexusSettings(
     val assistantActive: Boolean = false,
     /** Activation vocale : réveil par le mot-clé « Nexus » depuis n'importe quelle app. */
     val wakeWord: Boolean = false,
+    /**
+     * Conversation vocale continue : le micro reste ouvert après chaque
+     * réponse (comme un appel), et la parole de l'utilisateur coupe la voix
+     * de Nexus. Désactivé par défaut : la conversation démarre quand
+     * l'utilisateur le demande (bouton du rond des ondes).
+     */
+    val voiceConversation: Boolean = false,
     /** Basculement automatique en ligne/hors ligne (réponses locales sans réseau). */
     val smartOffline: Boolean = true,
     /** Style de l'orbe : index dans le registre ui/orb.OrbStyles (0 = halo). */

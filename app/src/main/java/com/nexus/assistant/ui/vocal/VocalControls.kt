@@ -47,8 +47,9 @@ fun VocalStateLabel(state: CoreState, french: Boolean) {
 
 /**
  * Rangée des trois contrôles vocaux : STOP (pilule brun-rouge, texte saumon),
- * écoute continue (rond contour bleu + ondes) et parler à la demande (rond
- * contour rouge sombre + micro saumon).
+ * conversation continue (rond contour bleu + ondes : le micro reste ouvert
+ * après chaque réponse, comme un appel) et parler à la demande (rond contour
+ * rouge sombre + micro saumon).
  */
 @Composable
 fun VocalControls(
@@ -110,7 +111,7 @@ fun VocalControls(
         ) {
             Icon(
                 Icons.Filled.Waves,
-                contentDescription = "Écoute continue",
+                contentDescription = "Conversation continue",
                 tint = NexusDesign.Accent.copy(alpha = waveAlpha),
                 modifier = Modifier.size(26.dp),
             )

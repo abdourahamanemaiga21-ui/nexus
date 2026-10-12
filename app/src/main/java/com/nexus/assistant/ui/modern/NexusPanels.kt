@@ -129,6 +129,8 @@ fun SettingsPanel(
     onWakeWord: (Boolean) -> Unit,
     smartOffline: Boolean,
     onSmartOffline: (Boolean) -> Unit,
+    voiceConversation: Boolean,
+    onVoiceConversation: (Boolean) -> Unit,
     orbStyle: Int,
     onOpenOrbStyle: () -> Unit,
     orbTheme: Int,
@@ -245,6 +247,30 @@ fun SettingsPanel(
                         )
                     }
                     Switch(checked = wakeWord, onCheckedChange = onWakeWord)
+                }
+
+                // Conversation vocale continue (comme un appel téléphonique).
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (locale == Locale.FR) "Conversation vocale continue" else "Hands-free voice conversation",
+                            fontSize = 13.sp,
+                            color = NexusDesign.Fg,
+                        )
+                        Text(
+                            if (locale == Locale.FR) "Le micro reste ouvert : parle à tout moment, Nexus se tait et écoute"
+                            else "Mic stays open: speak anytime, Nexus stops and listens",
+                            fontSize = 11.sp,
+                            color = NexusDesign.Dim,
+                        )
+                    }
+                    Switch(checked = voiceConversation, onCheckedChange = onVoiceConversation)
                 }
 
                 // Basculement intelligent en ligne/hors ligne.
