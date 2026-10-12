@@ -48,14 +48,20 @@ class MainActivity : ComponentActivity() {
                 val appContext = applicationContext
                 val keyStore = SecureApiKeyStore.create(appContext)
 
-                // Cerveau cloud : Gemini primaire, repli 3.8-flash, Groq, xAI.
+                // Cerveau cloud : Gemini flash-lite primaire, repli 3.8-flash,
+                // Groq, xAI. Délais courts (12 s par fournisseur) : si le
+                // primaire traîne plus de 4 s, le repli démarre en parallèle ;
+                // un tour ne peut jamais dépasser 25 s au total.
                 val ai = AIManager(
-                    primary = GeminiProvider(keyProvider = keyStore),
+                    primary = GeminiProvider(keyProvider = keyStore, timeoutMillis = 12_000),
                     fallbacks = listOf(
-                        GeminiProvider(keyProvider = keyStore, model = "gemini-3.8-flash"),
+                        GeminiProvider(keyProvider = keyStore, model = "gemini-3.8-flash", timeoutMillis = 12_000),
                         GroqProvider(),
                         XAIProvider(),
                     ),
+                    timeoutMillis = 12_000,
+                    hedgeDelayMillis = 4_000,
+                    totalBudgetMillis = 25_000,
                 )
 
                 // Persistance locale du nouveau Nexus (réglages/mémoire/chat).

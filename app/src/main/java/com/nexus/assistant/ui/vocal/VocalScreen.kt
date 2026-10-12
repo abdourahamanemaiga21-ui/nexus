@@ -45,12 +45,13 @@ fun VocalScreen(
     val ui by viewModel.ui.collectAsState()
     val voiceState by viewModel.voiceState.collectAsState()
     val network by viewModel.connection.collectAsState()
+    val aiHealth by viewModel.aiHealth.collectAsState()
     val french = ui.settings.locale == Locale.FR
     val context = LocalContext.current
 
     val listening = voiceState == VoiceState.LISTENING
     val core = if (listening) CoreState.LISTENING else ui.core
-    val level = connectionLevel(network, viewModel.isAiConfigured())
+    val level = connectionLevel(network, viewModel.isAiConfigured(), aiHealth)
 
     // Niveau micro réel (RMS normalisé 0..1) pour l'orbe, 0 hors écoute.
     val micLevel by viewModel.voiceLevel.collectAsState()
@@ -81,7 +82,7 @@ fun VocalScreen(
     ) {
         VocalTopBar(
             connectionLevel = level,
-            connectionText = connectionLabel(level, french),
+            connectionText = connectionLabel(level, french, aiHealth),
             onSettings = onOpenSettings,
             onRefreshConnection = { viewModel.refreshConnection() },
             onCamera = { cameraLauncher.launch(null) },

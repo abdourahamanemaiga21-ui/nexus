@@ -4,12 +4,18 @@ import com.nexus.assistant.ai.AIOrchestrator
 import com.nexus.assistant.ai.AIRequest
 import com.nexus.assistant.ai.AIReply
 import com.nexus.assistant.ai.AiResult
+import com.nexus.assistant.ai.AIError
+import com.nexus.assistant.android.ConnectionStatus
+import com.nexus.assistant.android.NetworkStatusSource
 import com.nexus.assistant.core.local.InMemoryKeyValueStore
 import com.nexus.assistant.core.local.NexusStore
 import com.nexus.assistant.ui.modern.NexusViewModel
+import com.nexus.assistant.ui.vocal.AiHealth
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -42,6 +48,26 @@ class NexusViewModelQueueTest {
     @AfterTest
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    /** Source réseau factice : on pilote les transitions à la main. */
+    private class FakeNetwork(initial: ConnectionStatus) : NetworkStatusSource {
+        val flow = MutableStateFlow(initial)
+        override val status: StateFlow<ConnectionStatus> = flow
+        override fun refresh() = Unit
+    }
+
+    /** IA factice : échoue une fois (panne passagère), puis répond. */
+    private class FlakyAI : AIOrchestrator {
+        var calls = 0
+        override suspend fun complete(request: AIRequest): AiResult {
+            calls++
+            return if (calls == 1) {
+                AiResult.failure(AIError.NO_NETWORK, "gemini")
+            } else {
+                AiResult.success(AIReply("reponse $calls", "gemini"))
+            }
+        }
     }
 
     /** IA factice : le premier appel reste bloqué sur une porte. */
@@ -90,6 +116,44 @@ class NexusViewModelQueueTest {
         assertEquals(0, vm.queuedCount)
         assertTrue(ai.seen.containsAll(listOf("Explique la photosynthese", "Et la respiration cellulaire ?")))
         assertFalse(vm.ui.value.busy)
+    }
+
+    @Test
+    fun `une panne ia passagere garde le message et le renvoie au retour du reseau`() {
+        val network = FakeNetwork(ConnectionStatus.ONLINE)
+        val ai = FlakyAI()
+        val vm = NexusViewModel(
+            ai = ai,
+            store = NexusStore(InMemoryKeyValueStore()),
+            networkSource = network,
+            aiConfigured = { true },
+        )
+        step() // démarre le collecteur réseau
+
+        vm.send("Explique la photosynthese")
+        step()
+
+        assertEquals(1, ai.calls)
+        assertEquals(1, vm.ui.value.pending, "le message doit être gardé, pas perdu")
+        assertEquals(AiHealth.FAILING, vm.aiHealth.value)
+        assertTrue(
+            vm.ui.value.messages.last().text.contains("gardé"),
+            "l'utilisateur doit être prévenu honnêtement",
+        )
+
+        // Coupure puis retour du réseau : le message gardé repart tout seul.
+        network.flow.value = ConnectionStatus.OFFLINE
+        step()
+        assertEquals(1, ai.calls, "aucun réessai pendant la coupure")
+
+        network.flow.value = ConnectionStatus.ONLINE
+        step() // collecteur → vidage de la boîte d'envoi
+        step() // tour réessayé
+
+        assertEquals(2, ai.calls)
+        assertEquals(0, vm.ui.value.pending)
+        assertEquals(AiHealth.OK, vm.aiHealth.value)
+        assertTrue(vm.ui.value.messages.any { it.text == "reponse 2" })
     }
 
     @Test

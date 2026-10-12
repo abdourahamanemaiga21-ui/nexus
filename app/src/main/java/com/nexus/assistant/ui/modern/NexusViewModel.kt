@@ -39,6 +39,7 @@ import com.nexus.assistant.core.local.WeatherClient
 import com.nexus.assistant.core.local.chipLabel
 import com.nexus.assistant.core.vision.ScreenGateway
 import com.nexus.assistant.ui.orb.OrbStyles
+import com.nexus.assistant.ui.vocal.AiHealth
 import com.nexus.assistant.voice.SpeechEngine
 import com.nexus.assistant.voice.TTSManager
 import com.nexus.assistant.voice.VoiceChatBridge
@@ -82,6 +83,8 @@ class NexusViewModel(
         val pendingConfirmation: String? = null,
         /** Sélecteur « STYLE DE L'ORBE » superposé (appui long + réglages). */
         val orbPicker: Boolean = false,
+        /** Messages écrits mais pas encore traités (Nexus occupé ou IA en panne). */
+        val pending: Int = 0,
     ) {
         val lastMessage: ChatLine? get() = messages.lastOrNull()
     }
@@ -109,6 +112,13 @@ class NexusViewModel(
     val connection: StateFlow<ConnectionStatus> =
         networkSource?.status ?: MutableStateFlow(ConnectionStatus.ONLINE)
 
+    /**
+     * Santé réelle des appels IA, telle que constatée : la pastille de l'écran
+     * vocal ne prétend plus « Connecté » quand l'IA n'a pas répondu.
+     */
+    private val _aiHealth = MutableStateFlow(AiHealth.UNKNOWN)
+    val aiHealth: StateFlow<AiHealth> = _aiHealth.asStateFlow()
+
     var onFeedback: ((String) -> Unit)? = null
     var onTimerExpired: ((String) -> Unit)? = null
     var onAgentProgress: ((String) -> Unit)? = null
@@ -121,6 +131,14 @@ class NexusViewModel(
     init {
         hydrate()
         startTicker()
+        // Retour du réseau : on renvoie les messages gardés pendant la coupure.
+        networkSource?.let { source ->
+            viewModelScope.launch {
+                source.status.collect { status ->
+                    if (status == ConnectionStatus.ONLINE) drainOutbox(minIntervalMillis = 0L)
+                }
+            }
+        }
     }
 
     private fun hydrate() {
@@ -210,8 +228,14 @@ class NexusViewModel(
     /** Basculement intelligent en ligne/hors ligne. */
     fun setSmartOffline(on: Boolean) = patchSettings { it.copy(smartOffline = on) }
 
-    /** Rafraîchit l'état réseau à la demande (icône de l'écran vocal). */
-    fun refreshConnection() = networkSource?.refresh()
+    /**
+     * Rafraîchit l'état réseau à la demande (icône de l'écran vocal) et
+     * réessaie les messages gardés : l'icône devient un vrai bouton « Réessayer ».
+     */
+    fun refreshConnection() {
+        networkSource?.refresh()
+        drainOutbox(minIntervalMillis = 0L)
+    }
 
     /** Une clé du fournisseur IA est-elle configurée ? (pastille verte). */
     fun isAiConfigured(): Boolean = aiConfigured()
@@ -225,7 +249,9 @@ class NexusViewModel(
         runCatching { directTts?.stop() }
         // STOP = arrêt franc : les messages en file ne partent pas tout seuls.
         queuedTurns.clear()
-        _ui.update { it.copy(busy = false, core = CoreState.IDLE) }
+        outbox.clear()
+        lastOutboxAttempt = 0L
+        _ui.update { it.copy(busy = false, core = CoreState.IDLE, pending = 0) }
     }
 
     /** Personnalisation de l'orbe : style (registre ui/orb) + teinte. */
@@ -258,13 +284,28 @@ class NexusViewModel(
         val text: String,
         val fromVoice: Boolean,
         val imageBase64: String?,
+        /** Nombre d'échecs réseau déjà subis (au-delà de [MAX_OUTBOX_ATTEMPTS] on abandonne). */
+        val attempts: Int = 0,
     )
 
     /** File locale des messages écrits pendant que Nexus est occupé. */
     private val queuedTurns = ArrayDeque<PendingTurn>()
     private var drainingQueue = false
 
-    val queuedCount: Int get() = queuedTurns.size
+    /**
+     * Boîte d'envoi : messages dont l'envoi IA a échoué pour une raison
+     * passagère (réseau, quota, erreur HTTP). Ils ne sont ni perdus ni
+     * réessayés en boucle : ils repartent au retour du réseau.
+     */
+    private val outbox = ArrayDeque<PendingTurn>()
+    private var lastOutboxAttempt = 0L
+
+    private val queuedCountValue: Int get() = queuedTurns.size + outbox.size
+
+    /** Nombre de messages en attente (affiché dans le Chat). */
+    val queuedCount: Int get() = queuedCountValue
+
+    private fun refreshPending() = _ui.update { it.copy(pending = queuedCountValue) }
 
     fun send(raw: String, fromVoice: Boolean = false, imageBase64: String? = null) {
         val text = raw.trim()
@@ -280,12 +321,14 @@ class NexusViewModel(
         store.addMessage(userLine)
         _ui.update { it.copy(messages = store.snapshot.messages, error = null) }
 
+        val turn = PendingTurn(display, fromVoice, imageBase64)
         // Occupé : le message est affiché tout de suite et traité juste après.
         if (_ui.value.busy) {
-            queuedTurns.addLast(PendingTurn(display, fromVoice, imageBase64))
+            queuedTurns.addLast(turn)
+            refreshPending()
             return
         }
-        processTurn(display, fromVoice, imageBase64)
+        processTurn(turn)
     }
 
     /**
@@ -299,7 +342,8 @@ class NexusViewModel(
         try {
             while (true) {
                 val next = queuedTurns.removeFirstOrNull() ?: return
-                processTurn(next.text, next.fromVoice, next.imageBase64)
+                refreshPending()
+                processTurn(next)
                 if (_ui.value.busy || _ui.value.core != CoreState.IDLE) return
             }
         } finally {
@@ -307,7 +351,25 @@ class NexusViewModel(
         }
     }
 
-    private fun processTurn(text: String, fromVoice: Boolean, imageBase64: String?) {
+    /**
+     * Réessaie les messages gardés après une panne passagère. Appelé au retour
+     * du réseau, sur demande explicite (icône « rafraîchir ») et après une
+     * réponse réussie ; [minIntervalMillis] évite les rafales de tentatives.
+     */
+    private fun drainOutbox(minIntervalMillis: Long = OUTBOX_RETRY_INTERVAL_MS) {
+        if (drainingQueue || _ui.value.busy || outbox.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastOutboxAttempt < minIntervalMillis) return
+        lastOutboxAttempt = now
+        val next = outbox.removeFirst()
+        refreshPending()
+        processTurn(next)
+    }
+
+    private fun processTurn(turn: PendingTurn) {
+        val text = turn.text
+        val fromVoice = turn.fromVoice
+        val imageBase64 = turn.imageBase64
         val locale = store.snapshot.settings.locale
         val local = if (text.isNotEmpty() && imageBase64 == null) LocalIntentEngine.match(text, locale) else null
         when (local) {
@@ -330,7 +392,7 @@ class NexusViewModel(
             is LocalIntent.TapOn -> runScreenAction(fromVoice) { screen?.tapOn(local.label) == true }
             is LocalIntent.GlobalAction -> runScreenAction(fromVoice) { screen?.globalAction(local.kind) == true }
             is LocalIntent.AgentRun -> runAgent(local.goal, fromVoice)
-            null -> runCloud(text, fromVoice, imageBase64)
+            null -> runCloud(turn)
         }
     }
 
@@ -375,7 +437,10 @@ class NexusViewModel(
         }
     }
 
-    private fun runCloud(text: String, fromVoice: Boolean, imageBase64: String? = null) {
+    private fun runCloud(turn: PendingTurn) {
+        val text = turn.text
+        val fromVoice = turn.fromVoice
+        val imageBase64 = turn.imageBase64
         val settings = store.snapshot.settings
         setCore(CoreState.THINKING)
         _ui.update { it.copy(busy = true) }
@@ -400,6 +465,8 @@ class NexusViewModel(
             val result = try { ai.complete(request) } catch (e: CancellationException) { throw e } catch (_: Exception) { AiResult.failure(com.nexus.assistant.ai.AIError.UNKNOWN, "nexus") }
             when (result) {
                 is AiResult.Success -> {
+                    // Santé réelle : repli = réponse servie par un autre modèle.
+                    _aiHealth.value = if (result.reply.usedFallback) AiHealth.DEGRADED else AiHealth.OK
                     val raw = result.reply.text
                     val dir = Regex("\\[MEMORISE:\\s*(.+?)\\]", RegexOption.IGNORE_CASE)
                     val facts = dir.findAll(raw).map { it.groupValues[1].trim() }.filter { it.length > 2 }.toList()
@@ -409,31 +476,62 @@ class NexusViewModel(
                         _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
                     }
                     addAssistant(cleaned.ifBlank { raw }, fromVoice)
+                    // Un tour réussi peut libérer la boîte d'envoi.
+                    drainOutbox()
                 }
                 is AiResult.Failure -> {
                     val fb = result.error == com.nexus.assistant.ai.AIError.MISSING_KEY || result.error == com.nexus.assistant.ai.AIError.AUTH
-                    when {
-                        fb -> addAssistant(
+                    if (fb) {
+                        _aiHealth.value = AiHealth.UNKNOWN
+                        addAssistant(
                             if (store.snapshot.settings.locale == Locale.FR)
                                 "Ajoute ta clé API dans Réglages pour l'IA en ligne. En attendant, je réponds en local : heure, minuteur, rappels, apps, calcul."
                             else "Add your API key in Settings for online AI. Meanwhile I work locally: time, timers, reminders, apps, math.",
                             fromVoice,
                         )
-
-                        // Basculement intelligent : réseau coupé → réponse locale honnête.
-                        store.snapshot.settings.smartOffline -> addAssistant(
-                            if (store.snapshot.settings.locale == Locale.FR)
-                                "Pas de connexion. Mode hors ligne : je peux toujours donner l'heure, lancer un minuteur ou un rappel, ouvrir une application, calculer ou contrôler la musique."
-                            else "No connection. Offline mode: I can still tell the time, start a timer or reminder, open an app, calculate or control music.",
-                            fromVoice,
-                        )
-
-                        else -> addAssistant(result.error.userMessage, fromVoice)
+                    } else {
+                        // Panne passagère : on garde le message et on le dit franchement.
+                        _aiHealth.value = AiHealth.FAILING
+                        keepForRetry(turn, fromVoice)
                     }
                 }
             }
             _ui.update { it.copy(busy = false) }
             setCore(CoreState.IDLE)
+        }
+    }
+
+    /**
+     * Garde un tour dont l'envoi IA a échoué pour une raison passagère et
+     * l'annonce sans détour : le message n'est pas perdu, il repartira au
+     * retour de la connexion (ou via l'icône « rafraîchir »).
+     */
+    private fun keepForRetry(turn: PendingTurn, fromVoice: Boolean) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        if (turn.attempts >= MAX_OUTBOX_ATTEMPTS) {
+            addAssistant(
+                if (fr) "Je n'ai pas réussi à joindre l'IA après plusieurs essais. Reformule ou réessaie plus tard."
+                else "I couldn't reach the AI after several attempts. Rephrase or try again later.",
+                fromVoice,
+            )
+            return
+        }
+        outbox.addLast(turn.copy(attempts = turn.attempts + 1))
+        refreshPending()
+        // Le message d'attente n'est affiché qu'une fois par message.
+        if (turn.attempts == 0) {
+            val localHint = store.snapshot.settings.smartOffline
+            val message = when {
+                fr && localHint ->
+                    "Connexion à l'IA interrompue. Ton message est gardé et repartira au retour du réseau. " +
+                        "En attendant, je réponds en local : heure, minuteur, rappels, apps, calcul."
+                fr -> "Connexion à l'IA interrompue. Ton message est gardé : je le réessaie dès que la connexion revient."
+                localHint ->
+                    "AI connection dropped. Your message is kept and will be sent when the network returns. " +
+                        "Meanwhile I work locally: time, timers, reminders, apps, math."
+                else -> "AI connection dropped. Your message is kept: I'll retry as soon as the connection returns."
+            }
+            addAssistant(message, fromVoice)
         }
     }
 
@@ -531,6 +629,12 @@ class NexusViewModel(
                     ),
                 )
                 val result = try { ai.complete(request) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                when (result) {
+                    is AiResult.Success ->
+                        _aiHealth.value = if (result.reply.usedFallback) AiHealth.DEGRADED else AiHealth.OK
+                    is AiResult.Failure -> _aiHealth.value = AiHealth.FAILING
+                    null -> Unit
+                }
                 val plan = (result as? AiResult.Success)?.let { AgentPlanParser.parse(it.reply.text) }
                 when {
                     plan == null -> {
@@ -791,6 +895,14 @@ class NexusViewModel(
 
     fun confirmPending(accepted: Boolean) = confirmGate.resolve(accepted)
     fun shareChat() = onShareChat?.invoke()
+
+    private companion object {
+        /** Nombre d'échecs réseau tolérés pour un même message avant abandon. */
+        const val MAX_OUTBOX_ATTEMPTS = 3
+
+        /** Délai minimal entre deux vagues de réessais de la boîte d'envoi. */
+        const val OUTBOX_RETRY_INTERVAL_MS = 15_000L
+    }
 }
 
 private class VoiceGateTts(private val delegate: TTSManager, private val allowed: () -> Boolean) : TTSManager {

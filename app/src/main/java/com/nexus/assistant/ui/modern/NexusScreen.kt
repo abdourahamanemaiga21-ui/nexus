@@ -183,6 +183,16 @@ fun NexusScreen(
                     modifier = Modifier.weight(1f),
                 )
 
+                // Messages gardés (Nexus occupé ou IA injoignable) : dit
+                // franchement, avec le nombre exact en attente.
+                if (ui.pending > 0) {
+                    PendingBanner(
+                        count = ui.pending,
+                        french = ui.settings.locale == Locale.FR,
+                        retry = { viewModel.refreshConnection() },
+                    )
+                }
+
                 // Barre de saisie : toujours utilisable, même pendant que
                 // Nexus réfléchit ou parle (le message est mis en file).
                 Composer(
@@ -642,6 +652,34 @@ private fun Bubble(line: ChatLine) {
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun PendingBanner(count: Int, french: Boolean, retry: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (french) "⏳ $count message${if (count > 1) "s" else ""} en attente — envoi dès le retour de la connexion"
+            else "⏳ $count message${if (count > 1) "s" else ""} waiting — sending when the connection returns",
+            fontSize = 11.sp,
+            color = NexusDesign.Salmon,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            if (french) "Réessayer" else "Retry",
+            fontSize = 11.sp,
+            color = NexusDesign.NexusBright,
+            modifier = Modifier
+                .background(NexusDesign.Raised, NexusDesign.ShapeChip)
+                .border(1.dp, NexusDesign.Hairline, NexusDesign.ShapeChip)
+                .clickable(onClick = retry)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
     }
 }
 

@@ -234,6 +234,63 @@ class AILayerTest {
         assertTrue(result.reply.usedFallback)
     }
 
+    // --- 9. Bascule rapide (latence) et budget total ---------------------------------
+
+    @Test
+    fun `manager - primaire lent ne bloque pas la reponse`() = runTest {
+        // Le primaire mettrait 60 s ; le repli démarre après 1 s de lenteur.
+        val primary = FakeProvider(
+            "gemini",
+            next = AiResult.success(AIReply("trop tard", "gemini")),
+            delayMillis = 60_000,
+        )
+        val fallback = FakeProvider("groq", next = AiResult.success(AIReply("rapide", "groq")))
+        val manager = AIManager(
+            primary = primary,
+            fallbacks = listOf(fallback),
+            timeoutMillis = 30_000,
+            hedgeDelayMillis = 1_000,
+            totalBudgetMillis = 25_000,
+        )
+
+        val elapsed0 = testScheduler.currentTime
+        val result = manager.complete(AIRequest(userMessage = "test"))
+        val elapsed = testScheduler.currentTime - elapsed0
+
+        assertIs<AiResult.Success>(result)
+        assertEquals("rapide", result.reply.text)
+        assertTrue(result.reply.usedFallback)
+        assertEquals(1, primary.calls, "le primaire lent a bien ete lance")
+        assertEquals(1, fallback.calls)
+        assertTrue(elapsed < 5_000, "la reponse doit arriver vite, pas apres 60 s (mesure: $elapsed ms)")
+    }
+
+    @Test
+    fun `manager - budget total borne l attente quand tous sont lents`() = runTest {
+        val slow = { id: String ->
+            FakeProvider(
+                id,
+                next = AiResult.success(AIReply("trop tard", id)),
+                delayMillis = 60_000,
+            )
+        }
+        val manager = AIManager(
+            primary = slow("gemini"),
+            fallbacks = listOf(slow("groq")),
+            timeoutMillis = 30_000,
+            hedgeDelayMillis = 1_000,
+            totalBudgetMillis = 3_000,
+        )
+
+        val elapsed0 = testScheduler.currentTime
+        val result = manager.complete(AIRequest(userMessage = "test"))
+        val elapsed = testScheduler.currentTime - elapsed0
+
+        assertIs<AiResult.Failure>(result)
+        assertEquals(AIError.TIMEOUT, result.error)
+        assertTrue(elapsed <= 4_000, "le tour doit etre plafonne (mesure: $elapsed ms)")
+    }
+
     // --- ContextBridge -----------------------------------------------------------
 
     @Test

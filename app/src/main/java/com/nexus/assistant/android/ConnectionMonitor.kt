@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +19,12 @@ import kotlinx.coroutines.flow.asStateFlow
  * - `onLost` / `onUnavailable` → ré-évaluation (OFFLINE la plupart du temps).
  *
  * Nécessite `android.permission.ACCESS_NETWORK_STATE` (ajoutée au manifeste).
+ *
+ * Anti-scintillement : les passages à un état dégradé (reconnexion/hors ligne)
+ * sont différés de [SETTLE_MILLIS] et annulés si le réseau revient entre-temps.
+ * Un changement de cellule ou un handover Wi-Fi↔4G ne fait donc plus clignoter
+ * la pastille de l'écran vocal ; seul un vrai retour à l'état nominal publie
+ * immédiatement.
  */
 class ConnectionMonitor(context: Context) : NetworkStatusSource {
 
@@ -26,25 +34,53 @@ class ConnectionMonitor(context: Context) : NetworkStatusSource {
     private val _status = MutableStateFlow(evaluate())
     override val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var pending: Runnable? = null
+
+    /** Publie un état ; [delayMillis] > 0 = annulable si mieux entre-temps. */
+    private fun publish(status: ConnectionStatus, delayMillis: Long = 0L) {
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
+        if (delayMillis <= 0L) {
+            _status.value = status
+            return
+        }
+        val runnable = Runnable {
+            pending = null
+            _status.value = status
+        }
+        pending = runnable
+        handler.postDelayed(runnable, delayMillis)
+    }
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _status.value = ConnectionStatus.CONNECTING
+            // Retour d'un lien : vert dès validation, mais on n'annonce le
+            // "en cours" que si l'on était vraiment hors ligne.
+            if (_status.value == ConnectionStatus.OFFLINE) {
+                publish(ConnectionStatus.CONNECTING)
+            } else {
+                publish(ConnectionStatus.CONNECTING, SETTLE_MILLIS)
+            }
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            _status.value = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                ConnectionStatus.ONLINE
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                publish(ConnectionStatus.ONLINE)
             } else {
-                ConnectionStatus.CONNECTING
+                publish(ConnectionStatus.CONNECTING, SETTLE_MILLIS)
             }
         }
 
         override fun onLost(network: Network) {
-            _status.value = evaluate()
+            // Un lien peut disparaître pendant un basculement : on laisse
+            // [SETTLE_MILLIS] au système pour confirmer avant de l'annoncer.
+            val evaluated = evaluate()
+            publish(evaluated, if (evaluated == ConnectionStatus.ONLINE) 0L else SETTLE_MILLIS)
         }
 
         override fun onUnavailable() {
-            _status.value = ConnectionStatus.OFFLINE
+            publish(ConnectionStatus.OFFLINE, SETTLE_MILLIS)
         }
     }
 
@@ -53,7 +89,7 @@ class ConnectionMonitor(context: Context) : NetworkStatusSource {
     }
 
     override fun refresh() {
-        _status.value = evaluate()
+        publish(evaluate())
     }
 
     /** Évaluation ponctuelle (au démarrage et sur demande de rafraîchissement). */
@@ -65,5 +101,10 @@ class ConnectionMonitor(context: Context) : NetworkStatusSource {
         } else {
             ConnectionStatus.CONNECTING
         }
+    }
+
+    private companion object {
+        /** Délai de confirmation avant d'annoncer un état dégradé. */
+        const val SETTLE_MILLIS = 1_500L
     }
 }
