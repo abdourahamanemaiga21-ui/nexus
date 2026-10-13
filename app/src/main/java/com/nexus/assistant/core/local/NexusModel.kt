@@ -130,6 +130,14 @@ data class NexusSettings(
     val ttsRate: Float = 0.98f,
     /** Basculement automatique en ligne/hors ligne (réponses locales sans réseau). */
     val smartOffline: Boolean = true,
+    /**
+     * Moteur IA principal choisi dans les réglages (identifiant du catalogue
+     * ai.AiEngineRegistry : "gemini", "groq", "xai"). Les autres moteurs
+     * configurés restent en secours.
+     */
+    val aiProviderId: String = "gemini",
+    /** Modèle personnalisé par moteur (id → nom du modèle) ; vide = défaut. */
+    val aiModels: Map<String, String> = emptyMap(),
     /** Style de l'orbe : index dans le registre ui/orb.OrbStyles (0 = halo). */
     val orbStyle: Int = 0,
     /** Teinte de l'orbe (index dans OrbTheme.list). */

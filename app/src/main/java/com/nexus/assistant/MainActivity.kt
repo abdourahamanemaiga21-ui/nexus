@@ -12,11 +12,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.core.content.ContextCompat
-import com.nexus.assistant.ai.AIManager
-import com.nexus.assistant.ai.GeminiProvider
-import com.nexus.assistant.ai.GroqProvider
+import com.nexus.assistant.ai.AiEngineRegistry
 import com.nexus.assistant.ai.SecureApiKeyStore
-import com.nexus.assistant.ai.XAIProvider
 import com.nexus.assistant.android.AndroidActionExecutor
 import com.nexus.assistant.android.AndroidGateways
 import com.nexus.assistant.android.AndroidScreenGateway
@@ -48,21 +45,13 @@ class MainActivity : ComponentActivity() {
                 val appContext = applicationContext
                 val keyStore = SecureApiKeyStore.create(appContext)
 
-                // Cerveau cloud : Gemini flash-lite primaire, repli 3.8-flash,
-                // Groq, xAI. Délais courts (12 s par fournisseur) : si le
-                // primaire traîne plus de 4 s, le repli démarre en parallèle ;
-                // un tour ne peut jamais dépasser 25 s au total.
-                val ai = AIManager(
-                    primary = GeminiProvider(keyProvider = keyStore, timeoutMillis = 12_000),
-                    fallbacks = listOf(
-                        GeminiProvider(keyProvider = keyStore, model = "gemini-3.8-flash", timeoutMillis = 12_000),
-                        GroqProvider(),
-                        XAIProvider(),
-                    ),
-                    timeoutMillis = 12_000,
-                    hedgeDelayMillis = 4_000,
-                    totalBudgetMillis = 25_000,
-                )
+                // Moteurs IA réels : Gemini (protocole dédié), Groq et xAI
+                // (protocole OpenAI-compatible). Le moteur principal est choisi
+                // dans les réglages, les autres moteurs configurés servent de
+                // secours. Délais courts : 12 s par moteur, bascule dès 4 s de
+                // lenteur, plafond de 25 s pour un tour. Les photos sont routées
+                // vers un moteur qui sait les lire.
+                val engines = AiEngineRegistry(keys = keyStore)
 
                 // Persistance locale du nouveau Nexus (réglages/mémoire/chat).
                 val store = NexusStore(PrefsKeyValueStore(appContext))
@@ -94,9 +83,14 @@ class MainActivity : ComponentActivity() {
                 // Interruption vocale : le micro surveille pendant que Nexus parle.
                 val bargeIn = com.nexus.assistant.voice.AndroidBargeInMonitor(appContext)
 
+                val settings = store.snapshot.settings
                 return NexusViewModel(
-                    ai = ai,
+                    ai = engines.orchestrator(
+                        primaryId = settings.aiProviderId,
+                        overrides = settings.aiModels,
+                    ),
                     store = store,
+                    engines = engines,
                     executor = executor,
                     screen = screen,
                     tts = tts,
@@ -104,7 +98,7 @@ class MainActivity : ComponentActivity() {
                     bargeIn = bargeIn,
                     // Pastille de connexion de l'écran vocal : réseau réel + clé IA.
                     networkSource = ConnectionMonitor(appContext),
-                    aiConfigured = { keyStore.hasApiKey("gemini") },
+                    aiConfigured = { engines.hasAnyConfigured() },
                 ) as T
             }
         }

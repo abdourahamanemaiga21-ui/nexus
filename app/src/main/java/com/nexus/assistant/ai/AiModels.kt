@@ -56,6 +56,12 @@ enum class AIError(val isFallbackCandidate: Boolean, val userMessage: String) {
     /** Réponse 2xx sans contenu exploitable. */
     EMPTY_RESPONSE(true, "L'IA n'a rien renvoyé. Reformule ou réessaie."),
 
+    /**
+     * Le moteur choisi ne sait pas lire une image : un autre moteur peut
+     * prendre la main (Gemini lit les photos).
+     */
+    VISION_UNSUPPORTED(true, "Ce moteur IA ne lit pas les images. Ajoute une clé Gemini pour l'analyse de photos."),
+
     /** JSON illisible ou schéma inattendu. */
     INVALID_RESPONSE(true, "Réponse IA illisible. Réessaie."),
 

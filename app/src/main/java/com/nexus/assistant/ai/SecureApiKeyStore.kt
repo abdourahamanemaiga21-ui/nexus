@@ -11,7 +11,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stockage local sécurisé de la clé API Gemini (et des futurs fournisseurs).
+ * Stockage local sécurisé des clés API des moteurs IA (Gemini, Groq, xAI).
  *
  * - La clé est chiffrée (AES-GCM) par une clé Android Keystore non exportable
  *   et stockée chiffrée dans les préférences privées de l'app : rien en clair
@@ -27,23 +27,24 @@ class SecureApiKeyStore private constructor(
     private val writeEncrypted: (String, String) -> Unit,
     private val removeEncrypted: (String) -> Unit,
     private val localProperties: Properties?,
-) : ApiKeyProvider {
+) : ApiKeyAdmin {
 
     /** Importe une clé pour un fournisseur (chiffrement Keystore puis stockage). */
-    fun saveApiKey(providerId: String, apiKey: String) {
+    override fun saveApiKey(providerId: String, apiKey: String) {
         require(apiKey.isNotBlank()) { "clé vide pour $providerId" }
         writeEncrypted(providerId, encrypt(apiKey))
     }
 
     /** Indique si une clé est disponible pour ce fournisseur. */
-    fun hasApiKey(providerId: String): Boolean = getApiKey(providerId) != null
+    override fun hasApiKey(providerId: String): Boolean = getApiKey(providerId) != null
 
     /** Supprime la clé stockée d'un fournisseur. */
-    fun clearApiKey(providerId: String) = removeEncrypted(providerId)
+    override fun clearApiKey(providerId: String) = removeEncrypted(providerId)
 
     /**
      * Clé du fournisseur : d'abord le stockage chiffré, sinon le fichier local
-     * non versionné (gemini.api_key=...). Retourne null si absent.
+     * non versionné (gemini.api_key=..., groq.api_key=..., xai.api_key=...).
+     * Retourne null si absent.
      */
     override fun getApiKey(providerId: String): String? {
         readEncrypted(providerId)?.let { stored ->
@@ -96,7 +97,7 @@ class SecureApiKeyStore private constructor(
         private const val TAG_BITS = 128
 
         /**
-         * Usine Android : clé chiffrée dans les préférences privées de l'app.
+         * Usine Android : clés chiffrées dans les préférences privées de l'app.
          * Importe aussi un ai-secrets.properties local si présent (non versionné).
          */
         fun create(context: Context): SecureApiKeyStore {

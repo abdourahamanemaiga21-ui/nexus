@@ -40,10 +40,27 @@ class AILayerTest {
     // --- 1. Contrat AIProvider ---------------------------------------------
 
     @Test
-    fun `contrat provider - les stubs groq et xai ne pretendent pas fonctionner`() = runTest {
-        assertFalse(GroqProvider().isAvailable)
-        assertFalse(XAIProvider().isAvailable)
+    fun `contrat provider - les moteurs reels sont disponibles et honnetes sans cle`() = runTest {
         assertTrue(GeminiProvider(StaticKeys(null)).isAvailable)
+
+        val groq = OpenAiCompatProvider(
+            id = "groq",
+            baseUrl = "https://api.groq.com/openai/v1",
+            models = listOf("openai/gpt-oss-120b"),
+            keyProvider = StaticKeys("cle-test"),
+        )
+        assertTrue(groq.isAvailable)
+
+        // Sans clé : échec typé honnête, jamais une réponse simulée.
+        val xai = OpenAiCompatProvider(
+            id = "xai",
+            baseUrl = "https://api.x.ai/v1",
+            models = listOf("grok-4"),
+            keyProvider = StaticKeys(null),
+        )
+        val result = xai.complete(AIRequest(userMessage = "salut"))
+        assertIs<AiResult.Failure>(result)
+        assertEquals(AIError.MISSING_KEY, result.error)
     }
 
     // --- 2. GeminiProvider : requete -----------------------------------------

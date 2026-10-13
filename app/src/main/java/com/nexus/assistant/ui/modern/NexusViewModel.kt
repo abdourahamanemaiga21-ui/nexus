@@ -57,8 +57,14 @@ import kotlinx.coroutines.launch
 enum class Panel { NONE, SETTINGS, MEMORY, COMMANDS }
 
 class NexusViewModel(
-    private val ai: AIOrchestrator,
+    /**
+     * Chaîne IA courante : reconstruite dès que le moteur principal, une clé
+     * ou un modèle change (voir [rebuildAi]).
+     */
+    private var ai: AIOrchestrator,
     private val store: NexusStore,
+    /** Catalogue des moteurs IA (clés, modèles, chaîne) — null en tests. */
+    private val engines: com.nexus.assistant.ai.AiEngineRegistry? = null,
     private val executor: AndroidActionExecutor? = null,
     private val screen: ScreenGateway? = null,
     tts: TTSManager? = null,
@@ -301,8 +307,52 @@ class NexusViewModel(
         drainOutbox(minIntervalMillis = 0L)
     }
 
-    /** Une clé du fournisseur IA est-elle configurée ? (pastille verte). */
-    fun isAiConfigured(): Boolean = aiConfigured()
+    /** Une clé de moteur IA est-elle configurée ? (pastille verte). */
+    fun isAiConfigured(): Boolean = engines?.hasAnyConfigured() ?: aiConfigured()
+
+    // --- Moteurs IA (Phase 10) ----------------------------------------------
+
+    /** Catalogue et état réel des moteurs (clé présente ou non). */
+    fun aiEngines(): List<com.nexus.assistant.ai.AiEngineRegistry.Status> =
+        engines?.status(store.snapshot.settings.aiModels).orEmpty()
+
+    /** Choisit le moteur principal : la chaîne est reconstruite aussitôt. */
+    fun setAiEngine(engineId: String) {
+        patchSettings { it.copy(aiProviderId = engineId) }
+        rebuildAi()
+    }
+
+    /** Enregistre la clé d'un moteur (chiffrée). False si le stockage refuse. */
+    fun saveAiKey(engineId: String, apiKey: String): Boolean {
+        val saved = engines?.saveKey(engineId, apiKey) ?: false
+        if (saved) {
+            rebuildAi()
+            feedback(if (store.snapshot.settings.locale == Locale.FR) "Clé enregistrée" else "Key saved")
+        }
+        return saved
+    }
+
+    fun clearAiKey(engineId: String) {
+        engines?.clearKey(engineId)
+        rebuildAi()
+    }
+
+    /** Modèle personnalisé d'un moteur (vide = modèle par défaut du catalogue). */
+    fun setAiModel(engineId: String, model: String) {
+        patchSettings { it.copy(aiModels = it.aiModels + (engineId to model.trim())) }
+        rebuildAi()
+    }
+
+    /**
+     * Reconstruit la chaîne après un changement de moteur, de clé ou de modèle.
+     * La santé IA repasse à « inconnue » : elle sera re-mesurée au prochain tour.
+     */
+    private fun rebuildAi() {
+        val registry = engines ?: return
+        val s = store.snapshot.settings
+        ai = registry.orchestrator(primaryId = s.aiProviderId, overrides = s.aiModels)
+        _aiHealth.value = AiHealth.UNKNOWN
+    }
 
     /**
      * Arrête tout ce qui est en cours : écoute du micro, synthèse vocale et

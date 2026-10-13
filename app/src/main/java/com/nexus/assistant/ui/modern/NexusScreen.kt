@@ -286,6 +286,12 @@ fun NexusScreen(
                 onOpenOrbStyle = { viewModel.setOrbPicker(true) },
                 orbTheme = ui.settings.orbTheme,
                 onOrbTheme = { viewModel.setOrbTheme(it) },
+                aiEngines = viewModel.aiEngines(),
+                aiEngineId = ui.settings.aiProviderId,
+                onSelectAiEngine = { viewModel.setAiEngine(it) },
+                onSaveAiKey = { id, key -> viewModel.saveAiKey(id, key) },
+                onClearAiKey = { viewModel.clearAiKey(it) },
+                onSaveAiModel = { id, model -> viewModel.setAiModel(id, model) },
                 onClose = { viewModel.setPanel(Panel.NONE) },
             )
 

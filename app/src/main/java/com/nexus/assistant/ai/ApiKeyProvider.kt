@@ -10,3 +10,19 @@ fun interface ApiKeyProvider {
     /** Retourne la clé du fournisseur, ou null si absente/non configurée. */
     fun getApiKey(providerId: String): String?
 }
+
+/**
+ * Écriture des clés API depuis les réglages. L'implémentation Android
+ * (SecureApiKeyStore) chiffre la clé avec Android Keystore ; les tests
+ * injectent une source en mémoire. Aucune clé ne transite en clair ailleurs.
+ */
+interface ApiKeyAdmin : ApiKeyProvider {
+    /** Enregistre (chiffrée) la clé d'un fournisseur. */
+    fun saveApiKey(providerId: String, apiKey: String)
+
+    /** Supprime la clé enregistrée d'un fournisseur. */
+    fun clearApiKey(providerId: String)
+
+    /** Une clé est-elle disponible pour ce fournisseur ? */
+    fun hasApiKey(providerId: String): Boolean
+}

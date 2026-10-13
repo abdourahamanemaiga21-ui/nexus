@@ -23,6 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -142,6 +144,12 @@ fun SettingsPanel(
     onOpenOrbStyle: () -> Unit,
     orbTheme: Int,
     onOrbTheme: (Int) -> Unit,
+    aiEngines: List<com.nexus.assistant.ai.AiEngineRegistry.Status>,
+    aiEngineId: String,
+    onSelectAiEngine: (String) -> Unit,
+    onSaveAiKey: (String, String) -> Unit,
+    onClearAiKey: (String) -> Unit,
+    onSaveAiModel: (String, String) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -204,6 +212,17 @@ fun SettingsPanel(
                     onChange = onPersonality,
                 )
             }
+
+            // --- Moteurs IA (Phase 10) : plusieurs cerveaux, pas un seul --------
+            AiEnginesPanel(
+                french = locale == Locale.FR,
+                engines = aiEngines,
+                selectedId = aiEngineId,
+                onSelect = onSelectAiEngine,
+                onSaveKey = onSaveAiKey,
+                onClearKey = onClearAiKey,
+                onSaveModel = onSaveAiModel,
+            )
 
             // --- Système & permissions (phases étendues) ------------------------
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -444,6 +463,160 @@ private fun VoicePanel(
         }
 
         PanelAction(if (french) "🔊 Écouter un aperçu" else "🔊 Hear a preview") { onPreview() }
+    }
+}
+
+/**
+ * Moteurs IA : le moteur choisi passe en premier, les autres moteurs
+ * configurés servent de secours. Chaque moteur affiche son état réel (clé
+ * enregistrée ou non) et accepte une clé + un modèle personnalisé.
+ */
+@Composable
+private fun AiEnginesPanel(
+    french: Boolean,
+    engines: List<com.nexus.assistant.ai.AiEngineRegistry.Status>,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    onSaveKey: (String, String) -> Unit,
+    onClearKey: (String) -> Unit,
+    onSaveModel: (String, String) -> Unit,
+) {
+    val keyDrafts = remember { mutableStateMapOf<String, String>() }
+    val modelDrafts = remember { mutableStateMapOf<String, String>() }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (french) "MOTEURS IA" else "AI ENGINES", style = NexusDesign.SectionStyle)
+        Text(
+            if (french) {
+                "Nexus utilise le moteur choisi en premier, puis les autres moteurs configurés en secours. " +
+                    "Les photos passent par un moteur qui sait les lire."
+            } else {
+                "Nexus uses the selected engine first, then the other configured engines as backup. " +
+                    "Photos go to an engine that can read them."
+            },
+            fontSize = 11.sp,
+            color = NexusDesign.Dim,
+        )
+
+        if (engines.isEmpty()) {
+            Text(
+                if (french) "Catalogue indisponible." else "Catalogue unavailable.",
+                fontSize = 12.sp,
+                color = NexusDesign.Dim,
+            )
+        }
+
+        engines.forEach { engine ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                    .border(1.dp, NexusDesign.Hairline, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            engine.label + if (engine.supportsVision) (if (french) " · photos" else " · photos") else "",
+                            fontSize = 13.sp,
+                            color = NexusDesign.Fg,
+                        )
+                        Text(
+                            if (engine.configured) {
+                                if (french) "Clé enregistrée" else "Key saved"
+                            } else {
+                                if (french) "Aucune clé" else "No key"
+                            },
+                            fontSize = 11.sp,
+                            color = if (engine.configured) NexusDesign.Accent else NexusDesign.Dim,
+                        )
+                    }
+                    SmallAction(
+                        label = if (selectedId == engine.id) {
+                            if (french) "Principal ✓" else "Primary ✓"
+                        } else {
+                            if (french) "Choisir" else "Use"
+                        },
+                        active = selectedId == engine.id,
+                        onClick = { onSelect(engine.id) },
+                    )
+                }
+
+                androidx.compose.material3.TextField(
+                    value = keyDrafts[engine.id].orEmpty(),
+                    onValueChange = { keyDrafts[engine.id] = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            if (french) "Colle ta clé API ici" else "Paste your API key here",
+                            fontSize = 12.sp,
+                            color = NexusDesign.Dim,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = NexusDesign.ShapeInput,
+                    colors = fieldColors(),
+                )
+
+                // Modèle utilisé pour ce moteur (modifiable si le service en
+                // renomme un : le nom saisi passe en premier).
+                androidx.compose.material3.TextField(
+                    value = modelDrafts[engine.id] ?: engine.model,
+                    onValueChange = { modelDrafts[engine.id] = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = NexusDesign.ShapeInput,
+                    colors = fieldColors(),
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallAction(
+                        label = if (french) "Enregistrer" else "Save",
+                        active = true,
+                        onClick = {
+                            val key = keyDrafts[engine.id]?.trim().orEmpty()
+                            if (key.isNotEmpty()) {
+                                onSaveKey(engine.id, key)
+                                keyDrafts[engine.id] = ""
+                            }
+                            val model = modelDrafts[engine.id]?.trim().orEmpty()
+                            if (model.isNotEmpty()) onSaveModel(engine.id, model)
+                        },
+                    )
+                    if (engine.configured) {
+                        SmallAction(
+                            label = if (french) "Effacer la clé" else "Clear key",
+                            active = false,
+                            onClick = { onClearKey(engine.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Petit bouton de panneau (40 dp de haut, aligné à droite dans une ligne). */
+@Composable
+private fun SmallAction(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(40.dp)
+            .background(
+                if (active) NexusDesign.Nexus.copy(alpha = 0.12f) else NexusDesign.Ink,
+                RoundedCornerShape(10.dp),
+            )
+            .border(
+                1.dp,
+                if (active) NexusDesign.NexusFocus else NexusDesign.HairlineStrong,
+                RoundedCornerShape(10.dp),
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 12.sp, color = NexusDesign.Fg, maxLines = 1)
     }
 }
 

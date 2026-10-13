@@ -160,7 +160,7 @@ class LocalIntentExtendedTest {
 
     @Test
     fun reminderWithTheTaskFirstKeepsTheTask() {
-        val intent = match("Rappelle-moi d'appeler maman mardi à 15h")
+        val intent = match("Rappelle-moi d'appeler maman demain à 15h")
         assertTrue(intent is LocalIntent.Reply)
         val reminder = (intent as LocalIntent.Reply)
             .actions.filterIsInstance<ClientAction.Reminder>().single()
