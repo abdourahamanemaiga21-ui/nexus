@@ -29,9 +29,11 @@ object NotificationHelper {
     const val CHANNEL_TIMERS = "nexus_timers"
     const val CHANNEL_AGENT = "nexus_agent"
     const val CHANNEL_SERVICE = "nexus_service"
+    const val CHANNEL_CONFIRM = "nexus_confirm"
 
     const val ID_SERVICE = 1
     const val ID_TIMER_BASE = 100
+    const val ID_CONFIRM = 3
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -39,6 +41,7 @@ object NotificationHelper {
             NotificationChannel(CHANNEL_REMINDERS, "Rappels", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(CHANNEL_TIMERS, "Minuteurs", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(CHANNEL_AGENT, "Agent Nexus", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(CHANNEL_CONFIRM, "Confirmations Nexus", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(CHANNEL_SERVICE, "Assistant actif", NotificationManager.IMPORTANCE_LOW),
         )
         channels.forEach { manager.createNotificationChannel(it) }
@@ -98,6 +101,46 @@ object NotificationHelper {
             .setAutoCancel(true)
             .build()
         notify(context, ID_TIMER_BASE + label.hashCode().mod(100), notification)
+    }
+
+    /**
+     * Demande de confirmation d'une action sensible (appel, SMS, écran...).
+     * Une seule notification pour une demande en cours : elle est remplacée,
+     * jamais empilée, et retirée dès que la réponse est donnée.
+     */
+    fun notifyConfirmation(context: Context, text: String) {
+        if (!canPost(context)) return
+        ensureChannels(context)
+        val notification = NotificationCompat.Builder(context, CHANNEL_CONFIRM)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Nexus demande ta confirmation")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(contentIntent(context))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .addAction(
+                0,
+                "Confirmer",
+                NexusConfirmReceiver.answerIntent(context, accepted = true),
+            )
+            .addAction(
+                0,
+                "Annuler",
+                NexusConfirmReceiver.answerIntent(context, accepted = false),
+            )
+            .build()
+        notify(context, ID_CONFIRM, notification)
+    }
+
+    /** Retire la demande de confirmation (répondue ou plus d'actualité). */
+    fun cancelConfirmation(context: Context) {
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(ID_CONFIRM)
+        } catch (_: Exception) {
+        }
     }
 
     fun notifyAgentProgress(context: Context, progress: String) {

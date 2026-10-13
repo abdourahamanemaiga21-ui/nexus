@@ -4,6 +4,7 @@ import com.nexus.assistant.core.ToolResult
 import com.nexus.assistant.core.security.SecurityPolicy
 import com.nexus.assistant.core.security.SecurityPolicy.RiskLevel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Agent autonome — exécution d'un [AgentPlan] étape par étape.
@@ -144,15 +145,21 @@ class AgentRunner(
 /**
  * Porte de confirmation pilotable depuis la UI : [await] suspend l'agent
  * jusqu'à [resolve] (bouton Confirmer/Annuler).
+ *
+ * Sans réponse au bout de [timeoutMillis], l'action est annulée : une demande
+ * de confirmation jamais vue (téléphone posé, notification manquée) ne doit
+ * pas laisser un agent suspendu pour toujours.
  */
-class ConfirmationGate {
+class ConfirmationGate(
+    private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
+) {
     private var pending: CompletableDeferred<Boolean>? = null
 
     suspend fun await(): Boolean {
         val gate = CompletableDeferred<Boolean>()
         pending = gate
         return try {
-            gate.await()
+            withTimeoutOrNull(timeoutMillis) { gate.await() } ?: false
         } finally {
             pending = null
         }
@@ -163,4 +170,9 @@ class ConfirmationGate {
     }
 
     val hasPending: Boolean get() = pending != null
+
+    companion object {
+        /** Délai laissé à l'utilisateur pour répondre à une confirmation. */
+        const val DEFAULT_TIMEOUT_MILLIS = 120_000L
+    }
 }

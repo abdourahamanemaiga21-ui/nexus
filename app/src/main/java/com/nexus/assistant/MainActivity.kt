@@ -141,6 +141,16 @@ class MainActivity : ComponentActivity() {
             NotificationHelper.notifyAgentProgress(this, progress)
         }
 
+        // Confirmation d'action sensible → UNE notification avec Confirmer /
+        // Annuler (la même demande est visible dans l'app, sur tous les
+        // onglets). Elle est retirée dès que la réponse est donnée.
+        viewModel.onConfirmationRequested = { description ->
+            NotificationHelper.notifyConfirmation(this, description)
+        }
+        viewModel.onConfirmationDismissed = {
+            NotificationHelper.cancelConfirmation(this)
+        }
+
         // Assistant actif → service premier plan.
         viewModel.onAssistantService = { active ->
             if (active) NexusAssistantService.start(this) else NexusAssistantService.stop(this)

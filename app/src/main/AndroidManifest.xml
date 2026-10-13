@@ -83,6 +83,11 @@
             android:name="com.nexus.assistant.android.NexusReplyReceiver"
             android:exported="false" />
 
+        <!-- Confirmation d'une action sensible depuis la notification (Confirmer / Annuler). -->
+        <receiver
+            android:name="com.nexus.assistant.android.NexusConfirmReceiver"
+            android:exported="false" />
+
         <!-- Phases étendues : re-programmation des rappels après redémarrage. -->
         <receiver
             android:name=".NexusBootReceiver"

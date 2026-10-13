@@ -87,6 +87,16 @@ fun NexusRoot(viewModel: NexusViewModel) {
 
         NexusOverlayHost(viewModel, ui)
 
+        // Confirmation d'action sensible : par-dessus tous les onglets.
+        ui.pendingConfirmation?.let { pending ->
+            ConfirmationOverlay(
+                text = pending,
+                french = ui.settings.locale == Locale.FR,
+                onConfirm = { viewModel.confirmPending(true) },
+                onCancel = { viewModel.confirmPending(false) },
+            )
+        }
+
         // Sélecteur « STYLE DE L'ORBE » : au-dessus de tout (appui long
         // sur l'orbe ou réglages), refermé par sélection ou ✕.
         if (ui.orbPicker) {

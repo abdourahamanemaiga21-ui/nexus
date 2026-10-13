@@ -181,14 +181,6 @@ fun NexusScreen(
 
                 if (ui.error != null) ErrorBanner(ui.error!!)
 
-                ui.pendingConfirmation?.let { pending ->
-                    ConfirmBanner(
-                        text = pending,
-                        onConfirm = { viewModel.confirmPending(true) },
-                        onCancel = { viewModel.confirmPending(false) },
-                    )
-                }
-
                 // Orbe Nexus : même moteur et même niveau d'animation que
                 // l'écran vocal (niveau micro réel + styles vivants).
                 OrbHero(
@@ -608,39 +600,6 @@ private fun ErrorBanner(error: String) {
         fontSize = 12.sp,
         color = NexusDesign.Danger,
     )
-}
-
-@Composable
-private fun ConfirmBanner(text: String, onConfirm: () -> Unit, onCancel: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .background(NexusDesign.Nexus.copy(alpha = 0.10f), NexusDesign.ShapeSmall)
-            .border(1.dp, NexusDesign.NexusRing, NexusDesign.ShapeSmall)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text, fontSize = 12.sp, color = NexusDesign.Fg)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .background(NexusDesign.Nexus.copy(alpha = 0.2f), NexusDesign.ShapeSmall)
-                    .clickable(onClick = onConfirm)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text("Confirmer", fontSize = 12.sp, color = NexusDesign.NexusBright)
-            }
-            Box(
-                modifier = Modifier
-                    .background(NexusDesign.Raised, NexusDesign.ShapeSmall)
-                    .clickable(onClick = onCancel)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text("Annuler", fontSize = 12.sp, color = NexusDesign.Fog)
-            }
-        }
-    }
 }
 
 /* --------------------------------- Fil de chat ---------------------------- */

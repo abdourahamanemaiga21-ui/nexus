@@ -130,6 +130,13 @@ class NexusViewModel(
     var onFeedback: ((String) -> Unit)? = null
     var onTimerExpired: ((String) -> Unit)? = null
     var onAgentProgress: ((String) -> Unit)? = null
+    /**
+     * Demande de confirmation à faire arriver à l'utilisateur : une seule
+     * notification (mise à jour, jamais empilée), même hors de l'application.
+     */
+    var onConfirmationRequested: ((String) -> Unit)? = null
+    /** La demande n'est plus d'actualité : la notification est retirée. */
+    var onConfirmationDismissed: (() -> Unit)? = null
     var onAssistantService: ((Boolean) -> Unit)? = null
     var onWakeWordService: ((Boolean) -> Unit)? = null
     var onShareChat: (() -> Unit)? = null
@@ -778,13 +785,21 @@ class NexusViewModel(
                     plan.steps.isEmpty() -> addAssistant(plan.reply.ifBlank { if (fr) "Aucune action nécessaire." else "No action needed." }, fromVoice)
                     else -> {
                         addAssistant(if (fr) "🤖 Agent — mission : ${plan.goal} (${plan.steps.size} étapes)." else "🤖 Agent — mission: ${plan.goal} (${plan.steps.size} steps).", fromVoice)
+                        // Une même catégorie d'action n'est confirmée qu'une
+                        // seule fois par mission : dix SMS ne donnent pas dix
+                        // demandes à valider.
+                        val approvedThisMission = mutableSetOf<String>()
                         val runner = AgentRunner(
                             tools = buildAgentTools(),
                             confirm = { description ->
-                                _ui.update { it.copy(pendingConfirmation = description) }
-                                val accepted = confirmGate.await()
-                                _ui.update { it.copy(pendingConfirmation = null) }
-                                accepted
+                                val key = description.lowercase().substringBefore(' ').trim()
+                                if (key.isNotEmpty() && key in approvedThisMission) {
+                                    true
+                                } else {
+                                    val accepted = askConfirmation(description)
+                                    if (accepted && key.isNotEmpty()) approvedThisMission += key
+                                    accepted
+                                }
                             },
                         )
                         val report = runner.run(plan) { step ->
@@ -1052,6 +1067,32 @@ class NexusViewModel(
     }
 
     fun confirmPending(accepted: Boolean) = confirmGate.resolve(accepted)
+
+    /**
+     * Demande une confirmation réellement visible : le message l'annonce, une
+     * bannière s'affiche dans l'application quel que soit l'onglet, et une
+     * seule notification (avec Confirmer/Annuler) part pour le hors-app.
+     * Sans réponse au bout du délai, l'action est annulée, jamais suspendue
+     * sans fin.
+     */
+    private suspend fun askConfirmation(description: String): Boolean {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        addAssistant(
+            if (fr) "Confirme et je le fais tout de suite : $description."
+            else "Confirm and I'll do it right away: $description.",
+            fromVoice = false,
+        )
+        _ui.update { it.copy(pendingConfirmation = description) }
+        com.nexus.assistant.android.ConfirmationRelay.register { accepted -> confirmGate.resolve(accepted) }
+        onConfirmationRequested?.invoke(description)
+        return try {
+            confirmGate.await()
+        } finally {
+            com.nexus.assistant.android.ConfirmationRelay.register(null)
+            onConfirmationDismissed?.invoke()
+            _ui.update { it.copy(pendingConfirmation = null) }
+        }
+    }
     fun shareChat() = onShareChat?.invoke()
 
     private companion object {

@@ -6,9 +6,26 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.nexus.assistant.ui.modern.NexusDesign
 import com.nexus.assistant.core.local.MemoryFact
 import com.nexus.assistant.ui.modern.CommandsPanel
 import com.nexus.assistant.ui.modern.MemoryPanel
@@ -17,6 +34,87 @@ import com.nexus.assistant.ui.modern.Panel
 import com.nexus.assistant.ui.modern.SettingsPanel
 import com.nexus.assistant.ui.modern.copy
 import com.nexus.assistant.ui.modern.exportChat
+
+/**
+ * Demande de confirmation d'une action sensible (appel, SMS, action d'écran).
+ *
+ * Affichée par-dessus TOUS les onglets : la bannière du Chat ne suffisait pas,
+ * un utilisateur sur l'écran Voix ne voyait jamais la demande. La même
+ * demande existe en notification (Confirmer / Annuler) pour le hors-app, et
+ * reste unique : une seule à la fois, retirée dès la réponse.
+ */
+@Composable
+fun ConfirmationOverlay(
+    text: String,
+    french: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .background(NexusDesign.Panel, NexusDesign.ShapePanel)
+                .border(1.dp, NexusDesign.NexusRing, NexusDesign.ShapePanel)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                if (french) "CONFIRMATION" else "CONFIRMATION",
+                style = NexusDesign.SectionStyle,
+                color = NexusDesign.NexusBright,
+            )
+            Text(text, fontSize = 14.sp, color = NexusDesign.Fg)
+            Text(
+                if (french) {
+                    "Réponds ici ou depuis la notification. Sans réponse, l'action est annulée."
+                } else {
+                    "Answer here or from the notification. Without an answer, the action is cancelled."
+                },
+                fontSize = 11.sp,
+                color = NexusDesign.Dim,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(NexusDesign.Nexus.copy(alpha = 0.22f), NexusDesign.ShapeSmall)
+                        .border(1.dp, NexusDesign.NexusRing, NexusDesign.ShapeSmall)
+                        .clickable(onClick = onConfirm)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (french) "Confirmer" else "Confirm",
+                        fontSize = 14.sp,
+                        color = NexusDesign.NexusBright,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(NexusDesign.Raised, NexusDesign.ShapeSmall)
+                        .border(1.dp, NexusDesign.HairlineStrong, NexusDesign.ShapeSmall)
+                        .clickable(onClick = onCancel)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (french) "Annuler" else "Cancel",
+                        fontSize = 14.sp,
+                        color = NexusDesign.Fog,
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * Rend les panneaux (réglages / mémoire / commandes) au niveau de la racine,
