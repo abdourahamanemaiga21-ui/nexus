@@ -61,6 +61,51 @@ class AndroidActionExecutor(
     fun scheduleReminder(whenMillis: Long, title: String, body: String): ToolResult =
         scheduler.schedule(nextReminderId++, whenMillis, title, body)
 
+    /**
+     * Minuteur : programmé dans Android, pas seulement compté dans l'app.
+     * La notification de fin arrive donc même si Nexus est en arrière-plan
+     * ou tué par le système.
+     */
+    fun scheduleTimer(label: String, endsAtMillis: Long): ToolResult =
+        scheduleReminder(
+            endsAtMillis,
+            "Nexus",
+            "Minuteur terminé : ${label.ifBlank { "minuteur" }}",
+        )
+
+    /**
+     * Alarme système à une heure absolue : l'application Horloge s'ouvre
+     * pré-remplie (AlarmClock.ACTION_SET_ALARM) et l'utilisateur valide.
+     * Nexus ne programme jamais un réveil sans que l'utilisateur le voie.
+     */
+    fun alarm(hour: Int, minute: Int): ToolResult = try {
+        val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+            putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Nexus")
+            // SKIP_UI = false : l'utilisateur voit et valide l'alarme.
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        ToolResult.Success(
+            "J'ai préparé une alarme à ${heureLabel(hour, minute)}. " +
+                "Vérifie-la et valide-la dans l'application Horloge.",
+        )
+    } catch (e: android.content.ActivityNotFoundException) {
+        ToolResult.Unavailable("Aucune application Horloge n'est disponible sur cet appareil.")
+    } catch (e: SecurityException) {
+        ToolResult.PermissionRequired(
+            "Android refuse de préparer cette alarme : autorise l'accès à l'horloge.",
+            "com.android.alarm.permission.SET_ALARM",
+        )
+    } catch (e: Exception) {
+        ToolResult.Failure("Je n'ai pas pu préparer cette alarme.", e.message)
+    }
+
+    private fun heureLabel(hour: Int, minute: Int): String =
+        "${hour.toString().padStart(2, '0')}h${minute.toString().padStart(2, '0')}"
+
     // --- Phases étendues --------------------------------------------------------
 
     /** Ouvre une application installée par son nom (résolution PackageManager). */

@@ -119,6 +119,7 @@ object AndroidGateways {
             "sound" to Settings.ACTION_SOUND_SETTINGS,
             "data" to Settings.ACTION_DATA_ROAMING_SETTINGS,
             "app_details" to Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "general" to Settings.ACTION_SETTINGS,
         )
 
         override fun open(key: String): ToolResult {

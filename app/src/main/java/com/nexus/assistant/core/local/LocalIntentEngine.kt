@@ -1,5 +1,7 @@
 package com.nexus.assistant.core.local
 
+import com.nexus.assistant.core.tools.ActionParsers
+import com.nexus.assistant.core.tools.ReminderManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlin.math.roundToInt
@@ -42,14 +44,61 @@ object LocalIntentEngine {
     private val CALC_RE = Regex("""^(?:calcule|calcul|combien font|combien fait|what(?:'s| is)|calculate)\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val BARE_CALC_RE = Regex("""^[\d+\-*/().x×,\s]+$""")
     private val REMIND_IN_RE = Regex(
-        """(?:rappelle[- ]?moi|remind me|r[ée]veille[- ]moi)\s+dans\s+(\d+)\s*(minute|minutes|min|heure|heures|h|secondes?|sec|s)\b(?:\s+(?:de|d['’]|to)\s+(.+))?""",
+        """(?:rappelle[- ]?moi|remind me|r[ée]veille[- ]moi)\s+(?:dans|in)\s+(\d+)\s*(minutes?|mins?|heures?|hours?|h|secondes?|secs?|s)\b(?:\s+(?:de|d['’]|to)\s+(.+))?""",
         RegexOption.IGNORE_CASE,
     )
     private val REMIND_AT_RE = Regex(
-        """(?:rappelle[- ]?moi|remind me|r[ée]veille[- ]moi)\s+[àa]\s+(\d{1,2})\s*(?:h|:)\s*(\d{2})?(?:\s*(am|pm))?(?:\s+(?:de|d['’]|to)\s+(.+))?""",
+        """(?:rappelle[- ]?moi|remind me|r[ée]veille[- ]moi)\s+(?:à|a|at)\s+(\d{1,2})(?:\s*(?:h|:)\s*(\d{2})?)?\s*(am|pm)?(?:\s+(?:de|d['’]|to)\s+(.+))?""",
         RegexOption.IGNORE_CASE,
     )
-    private val EVENT_RE = Regex("""^(?:ajoute (?:un )?rendez[- ]vous|cr[ée]e(?:r)? (?:un )?rendez[- ]vous|add (?:an? )?event)\s+(.+)$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Rappel générique (jour + heure, dans un ordre libre) :
+     * « rappelle-moi demain à 8h de prendre mon sac », « rappelle-moi
+     * d'appeler maman mardi à 15h ». Le moment réel est calculé plus bas.
+     */
+    private val REMIND_GENERIC_RE = Regex(
+        """(?:rappelle[- ]?moi|rappel[- ]?moi|remind me|r[ée]veille[- ]moi)\b[:,]?\s+(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Alarme système : « mets une alarme à 7h », « set an alarm at 7am ».
+     * L'alarme est une heure absolue (pas une durée) : « dans 10 minutes »
+     * reste un minuteur, géré plus bas.
+     */
+    private val ALARM_AT_RE = Regex(
+        """^(?:mets?|mettez|programme(?:r)?|cr[ée]e(?:r)?|ajoute(?:r)?|set|schedule|add)?\s*(?:moi\s+)?(?:une?\s+|an?\s+|the\s+)?(?:alarme|alarm|r[ée]veil)\b[\s:]*(?:à|a|pour|at|for)?\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?\s*(am|pm)?(?:\s+(?:du\s+matin|du\s+soir|de\s+l['’]apr[èe]s[- ]midi|in\s+the\s+morning|in\s+the\s+evening|tonight|tomorrow|demain|ce\s+soir))*[.!]?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val WAKE_ME_RE = Regex(
+        """^(?:r[ée]veille[- ]moi|wake\s+me(?:\s+up)?)\b[\s:]*(?:à|a|at|for)?\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?\s*(am|pm)?(?:\s+(?:du\s+matin|du\s+soir|de\s+l['’]apr[èe]s[- ]midi|in\s+the\s+morning|in\s+the\s+evening|tonight|tomorrow|demain|ce\s+soir))*[.!]?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Événement : « ajoute un rendez-vous médecin », « add an event sport ». */
+    private val EVENT_FIRST_RE = Regex(
+        """^(?:ajoute(?:r)?|cr[ée]e(?:r)?|planifie(?:r)?|programme(?:r)?|add|create|schedule)\s+(?:un\s+|une\s+|an?\s+|the\s+)?(?:rendez[- ]?vous|rdv|événement|evenement|event|meeting|appointment|r[ée]union)\b[\s:,\-–]*(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Ordre anglais inversé : « add a dentist appointment ». */
+    private val EVENT_INVERTED_RE = Regex(
+        """^(?:ajoute(?:r)?|cr[ée]e(?:r)?|planifie(?:r)?|add|create|schedule)\s+(?:un\s+|une\s+|an?\s+|the\s+)?(.+?)\s+(?:appointment|event|meeting|rendez[- ]?vous|rdv)\b[\s:,\-–]*(.*)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Réglages système : « ouvre les paramètres Wi-Fi », « open Bluetooth settings ». */
+    private val SETTINGS_RE = Regex(
+        """^(?:ouvre|lance|affiche|montre|va\s+dans|open|show|go\s+to)\b.*\b(?:param[èe]tres?|r[ée]glages?|settings?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Actualités : « cherche actualité Sénégal », « Search Senegal news ». */
+    private val NEWS_RE = Regex(
+        """^(.*?)\b(?:actualit[ée]s?|infos?|news)\b(?:\s+(?:de|du|d['’]|sur|about|on|à|au|in|for)\s+)?(.*)$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val PHONE_RE = Regex("""(\+?\d[\d\s().-]{6,}\d)""")
 
     // --- Phases étendues : apps natives, média, calendrier, écran, agent ------
@@ -92,6 +141,13 @@ object LocalIntentEngine {
 
     fun youtubeSearchUrl(query: String) = "https://www.youtube.com/results?search_query=${enc(query)}"
     fun googleSearchUrl(query: String) = "https://www.google.com/search?q=${enc(query)}"
+
+    /** Recherche d'actualités : Google News, langue de l'utilisateur. */
+    fun googleNewsUrl(query: String, locale: Locale): String =
+        "https://news.google.com/search?q=${enc(query)}&hl=${if (locale == Locale.FR) "fr" else "en"}"
+
+    /** Page d'accueil des actualités (aucun sujet précisé). */
+    const val NEWS_HOME = "https://news.google.com/"
     fun mapsSearchUrl(query: String) = "https://www.google.com/maps/search/?api=1&query=${enc(query)}"
     fun mapsDirUrl(query: String) = "https://www.google.com/maps/dir/?api=1&destination=${enc(query)}"
     fun telUrl(number: String) = "tel:${enc(number)}"
@@ -307,6 +363,134 @@ object LocalIntentEngine {
     }
 
     /**
+     * Heure d'une alarme explicite (« mets une alarme à 7h30 », « wake me
+     * up at 7am »), ou null si la phrase n'en contient pas d'exploitable.
+     * Une heure impossible (25h, 70 min) n'est jamais acceptée.
+     */
+    private fun alarmTimeOf(text: String): Pair<Int, Int>? {
+        val match = ALARM_AT_RE.find(text) ?: WAKE_ME_RE.find(text) ?: return null
+        var hour = match.groupValues[1].toIntOrNull() ?: return null
+        val minute = match.groupValues[2].toIntOrNull() ?: 0
+        val lower = text.lowercase(java.util.Locale.FRENCH)
+        val evening = match.groupValues[3].lowercase() == "pm" ||
+            Regex("""\b(soir|apr[èe]s[- ]midi|evening|tonight)\b""").containsMatchIn(lower)
+        val morning = match.groupValues[3].lowercase() == "am" ||
+            Regex("""\b(matin|morning)\b""").containsMatchIn(lower)
+        if (evening && hour < 12) hour += 12
+        if (morning && hour == 12) hour = 0
+        if (hour !in 0..23 || minute !in 0..59) return null
+        return hour to minute
+    }
+
+    /**
+     * Rappel « jour + heure » avec la tâche avant ou après le moment.
+     * Le moment est calculé par [ActionParsers.parseWhen] (même parseur éprouvé
+     * que les outils Phase H) : une heure déjà passée est refusée, jamais
+     * repoussée en silence. Retourne null si la phrase n'est pas exploitable —
+     * la demande repart alors vers le cerveau IA plutôt que d'inventer.
+     */
+    private fun genericReminder(rest: String, locale: Locale): LocalIntent.Reply? {
+        val taskMarker = Regex("""\s+(?:de|d['’]|to)\s+(.+)$""", RegexOption.IGNORE_CASE).find(rest)
+        val whenText: String
+        val task: String
+        if (taskMarker != null) {
+            whenText = rest.substring(0, taskMarker.range.first).trim()
+            task = taskMarker.groupValues[1].trim()
+        } else {
+            val cut = ReminderManager.firstTimeMarkerIndex(rest) ?: return null
+            if (cut == 0) return null
+            whenText = rest.substring(cut).trim()
+            task = rest.substring(0, cut).trim()
+                .trimEnd(',', ';', ' ', '-')
+                .removePrefix("de ").removePrefix("d'").removePrefix("du ")
+        }
+        if (whenText.isEmpty() || task.isEmpty()) return null
+        val parsed = try {
+            ActionParsers.parseWhen(
+                whenText,
+                java.time.LocalDateTime.now(),
+                java.time.ZoneId.systemDefault(),
+            )
+        } catch (_: Exception) {
+            null
+        }
+        val at = parsed as? ActionParsers.ParsedWhen.At ?: return null
+        return LocalIntent.Reply(
+            if (locale == Locale.FR) "Rappel pour ${at.described} : $task."
+            else "Reminder set: $task.",
+            listOf(ClientAction.Reminder(task, at.epochMillis)),
+        )
+    }
+
+    /**
+     * Clé du réglage Android demandé, ou null si la phrase ne parle pas de
+     * réglages. Nexus n'active rien lui-même : il ouvre le panneau Android
+     * correspondant (voir AndroidSettingsLauncher).
+     */
+    private fun settingsKeyOf(text: String): String? {
+        if (!SETTINGS_RE.containsMatchIn(text)) return null
+        val lower = text.lowercase(java.util.Locale.FRENCH)
+        fun has(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(lower)
+        return when {
+            has("""wi[- ]?fi""") -> "wifi"
+            has("""bluetooth""") -> "bluetooth"
+            has("""r[ée]seau|network""") -> "network"
+            has("""donn[ée]es|data""") -> "data"
+            has("""localisation|location|gps""") -> "location"
+            has("""affichage|[ée]cran|display""") -> "display"
+            has("""son|sound|volume""") -> "sound"
+            has("""nexus""") -> "app_details"
+            else -> "general"
+        }
+    }
+
+    /**
+     * Titre d'un événement reconnu, sans la partie horaire : « cours de maths
+     * demain à 15h » → « cours de maths ». Le titre vide est refusé (on
+     * préfère laisser la phrase au cerveau IA plutôt que créer un événement
+     * sans nom).
+     */
+    private fun eventTitleOf(text: String): String? {
+        val raw = EVENT_FIRST_RE.find(text)?.groupValues?.get(1)
+            ?: EVENT_INVERTED_RE.find(text)?.groupValues?.get(1)
+            ?: return null
+        val cut = ReminderManager.firstTimeMarkerIndex(raw) ?: raw.length
+        val title = stripEnd(
+            raw.substring(0, cut).trim().trimEnd(',', ';', ':', '-', '–', '|'),
+        )
+        return title.ifEmpty { null }
+    }
+
+    /**
+     * Sujet d'une demande d'actualités : après le mot-clé en priorité
+     * (« actualité Sénégal » → Sénégal), sinon avant (« Search Senegal news »
+     * → Senegal). Une formulation interrogative (« quelles sont les
+     * actualités ? ») ne devient jamais un sujet de recherche.
+     */
+    private fun newsTopic(before: String, after: String): String {
+        val tail = stripEnd(after.trim().trimStart(':', '-', '–'))
+        if (tail.isNotEmpty()) return tail
+        val head = stripEnd(before)
+            .replace(
+                Regex(
+                    """^(?:(?:cherche|recherche|search|lis|montre|affiche|donne[- ]moi|show|tell\s+me|des|les|the|la|le|de|du|d['’]|sur|about|on)\s+)+""",
+                    RegexOption.IGNORE_CASE,
+                ),
+                "",
+            )
+            .trim()
+        if (head.isEmpty() || head.split(Regex("""\s+""")).size > 4) return ""
+        if (Regex(
+                """\b(quel(?:le|les|s)?|what|which|who|quand|when|combien|how|sont|est|are|is)\b""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(head)
+        ) {
+            return ""
+        }
+        return head
+    }
+
+    /**
      * Chronométrage d'un événement calendrier : « à 18h », « à 18h30 »,
      * « demain », « dans 2 h / 30 min ». Défaut : dans une heure, minute ronde.
      */
@@ -388,6 +572,10 @@ object LocalIntentEngine {
             return LocalIntent.Reply(if (fr) "Nous sommes le $day." else "Today is $day.")
         }
 
+        // Alarme système (heure absolue) : vérifiée avant les rappels, sinon
+        // « réveille-moi à 7h » deviendrait un rappel générique « Rappel ».
+        alarmTimeOf(text)?.let { (hour, minute) -> return LocalIntent.Alarm(hour, minute) }
+
         REMIND_IN_RE.find(text)?.let { m ->
             val n = m.groupValues[1].toInt()
             val seconds = unitToSeconds(n, m.groupValues[2])
@@ -432,6 +620,12 @@ object LocalIntentEngine {
                 if (fr) "Rappel à $at : $task." else "Reminder at $at: $task.",
                 listOf(ClientAction.Reminder(task, whenMillis)),
             )
+        }
+
+        // Rappel jour + heure (« demain à 8h », « mardi à 15h ») : après les
+        // formes directes (dans…, à…) pour ne pas les court-circuiter.
+        REMIND_GENERIC_RE.find(text)?.let { m ->
+            genericReminder(m.groupValues[1], locale)?.let { return it }
         }
 
         if (TIMER_HINT.containsMatchIn(text)) {
@@ -509,12 +703,9 @@ object LocalIntentEngine {
             return LocalIntent.Reply(if (fr) "Nexus en ligne. Je t'écoute." else "Nexus online. I'm listening.")
         }
 
-        EVENT_RE.find(text)?.let { m ->
-            val title = stripEnd(m.groupValues[1])
-            if (title.isNotEmpty()) {
-                val (start, end) = parseEventTiming(text)
-                return LocalIntent.CalendarEvent(title, start, end)
-            }
+        eventTitleOf(text)?.let { title ->
+            val (start, end) = parseEventTiming(text)
+            return LocalIntent.CalendarEvent(title, start, end)
         }
 
         // Vision écran + contrôle d'autres apps (accessibilité).
@@ -591,6 +782,10 @@ object LocalIntentEngine {
             )
         }
 
+        // Réglages système : avant OPEN_RE, sinon « paramètres Wi-Fi » serait
+        // pris pour un nom d'application introuvable.
+        settingsKeyOf(text)?.let { return LocalIntent.DeviceSettings(it) }
+
         OPEN_RE.find(text)?.let { m ->
             val target = stripEnd(m.groupValues[1])
             resolveWebTarget(target)?.let { (title, url) ->
@@ -601,6 +796,25 @@ object LocalIntentEngine {
             }
             // Pas une cible web connue → application installée (PackageManager).
             if (target.isNotEmpty()) return LocalIntent.OpenApp(target)
+        }
+
+        // Actualités : avant la recherche web, pour que « cherche actualité
+        // Sénégal » ouvre Google News et non une recherche générique.
+        NEWS_RE.find(text)?.let { m ->
+            val topic = newsTopic(m.groupValues[1], m.groupValues[2])
+            return LocalIntent.Reply(
+                when {
+                    topic.isEmpty() -> if (fr) "J'ouvre les actualités." else "Opening the news."
+                    fr -> "Voici les actualités sur « $topic »."
+                    else -> "Here's the news about “$topic”."
+                },
+                listOf(
+                    ClientAction.Search(
+                        topic.ifEmpty { if (fr) "actualités" else "news" },
+                        if (topic.isEmpty()) NEWS_HOME else googleNewsUrl(topic, locale),
+                    ),
+                ),
+            )
         }
 
         SEARCH_RE.find(text)?.let { m ->

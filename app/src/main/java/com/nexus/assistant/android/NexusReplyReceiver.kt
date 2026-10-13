@@ -59,6 +59,10 @@ class NexusReplyReceiver : BroadcastReceiver() {
                 if (fr) "Ouvre Nexus pour lancer cette mission (agent autonome)." else "Open Nexus to run this mission (autonomous agent)."
             is com.nexus.assistant.core.local.LocalIntent.Weather ->
                 if (fr) "Ouvre Nexus pour la météo (connexion requise)." else "Open Nexus for weather (needs network)."
+            is com.nexus.assistant.core.local.LocalIntent.Alarm ->
+                NexusBackgroundExecutor.alarm(context, local.hour, local.minute)
+            is com.nexus.assistant.core.local.LocalIntent.DeviceSettings ->
+                NexusBackgroundExecutor.openSettings(context, local.key)
             is com.nexus.assistant.core.local.LocalIntent.CalendarEvent ->
                 NexusBackgroundExecutor.calendar(context, local)
             is com.nexus.assistant.core.local.LocalIntent.TapOn ->

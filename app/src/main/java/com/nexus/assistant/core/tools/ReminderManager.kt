@@ -100,6 +100,11 @@ class ReminderManager(
         /** Index du premier marqueur temporel, ou null si aucun. */
         fun firstTimeMarkerIndex(raw: String): Int? {
             val markers = listOf(
+                // --- Formes anglaises (Phase 9 : « in 10 minutes », « at 7pm ») ---
+                Regex("(?i)\\bin\\s+\\d+\\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?)\\b"),
+                Regex("(?i)\\bat\\s+\\d{1,2}\\s*(?::\\s*\\d{2})?\\s*(?:am|pm)?\\b"),
+                Regex("(?i)\\b(tomorrow|tonight|noon|midnight)\\b"),
+                Regex("(?i)\\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b"),
                 Regex("(?i)\\bdans\\s+\\d+\\s*(?:minute|minutes|min)s?\\b"),
                 Regex("(?i)\\bdans\\s+\\d+\\s*(?:heure|heures|h)\\b"),
                 Regex("(?i)\\bdans\\s+\\d+\\s*(?:jour|jours|semaine|semaines)\\b"),

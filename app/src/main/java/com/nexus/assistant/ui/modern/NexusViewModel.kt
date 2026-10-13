@@ -467,6 +467,8 @@ class NexusViewModel(
             }
             is LocalIntent.OpenApp -> runTool(fromVoice) { executor?.launchApp(local.name) ?: toolUnavailable() }
             is LocalIntent.MediaControl -> runTool(fromVoice) { executor?.mediaCommand(local.command) ?: toolUnavailable() }
+            is LocalIntent.Alarm -> runTool(fromVoice) { executor?.alarm(local.hour, local.minute) ?: toolUnavailable() }
+            is LocalIntent.DeviceSettings -> runTool(fromVoice) { executor?.openSettings(local.key) ?: toolUnavailable() }
             is LocalIntent.CalendarEvent -> runCalendar(local, fromVoice)
             is LocalIntent.ReadScreen -> readScreen(fromVoice)
             is LocalIntent.TapOn -> runScreenAction(fromVoice) { screen?.tapOn(local.label) == true }
@@ -928,9 +930,21 @@ class NexusViewModel(
         }
     }
 
+    /**
+     * Minuteurs dont l'alarme Android n'a pas pu être programmée : eux seuls
+     * préviennent depuis le ticker de l'app (pas de double notification).
+     */
+    private val timerFallbackNotifications = mutableSetOf<String>()
+
     private fun startTimer(seconds: Int, label: String) {
-        val item = com.nexus.assistant.core.local.TimerItem(id = NexusStore.uuid(), label = label, endsAt = System.currentTimeMillis() + seconds * 1000L)
+        val endsAt = System.currentTimeMillis() + seconds * 1000L
+        val item = com.nexus.assistant.core.local.TimerItem(id = NexusStore.uuid(), label = label, endsAt = endsAt)
         _timers.update { it + item }
+        // Le minuteur est aussi programmé dans Android : la notification de fin
+        // arrive même si Nexus est en arrière-plan ou tué. Le compte à rebours
+        // affiché reste la référence visuelle.
+        val scheduled = try { executor?.scheduleTimer(label, endsAt) } catch (_: Exception) { null }
+        if (scheduled !is ToolResult.Success) timerFallbackNotifications += item.id
         feedback(if (store.snapshot.settings.locale == Locale.FR) "Minuteur lancé" else "Timer started")
     }
 
@@ -941,8 +955,10 @@ class NexusViewModel(
         _timers.update { list -> list.filterNot { it.endsAt <= now } }
         expired.forEach {
             feedback(if (store.snapshot.settings.locale == Locale.FR) "Votre minuteur « ${it.label} » est terminé." else "Your timer « ${it.label} » is done.")
-            onTimerExpired?.invoke(it.label)
+            // Alarme système indisponible : l'app prévient elle-même.
+            if (it.id in timerFallbackNotifications) onTimerExpired?.invoke(it.label)
         }
+        timerFallbackNotifications.removeAll(expired.map { it.id }.toSet())
     }
 
     private fun feedback(message: String) = onFeedback?.invoke(message)

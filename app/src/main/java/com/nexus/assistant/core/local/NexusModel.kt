@@ -54,9 +54,7 @@ sealed interface ClientAction {
 
     @Serializable
     data class Sms(val number: String, val url: String, val body: String? = null) : ClientAction
-}
-
-/** Fait mémorisé durablement (zip : MemoryFact). */
+}    /** Fait mémorisé durablement (zip : MemoryFact). */
 @Serializable
 data class MemoryFact(
     val id: String,
@@ -163,6 +161,20 @@ sealed interface LocalIntent {
 
     /** Événement calendrier natif (gateway CalendarLauncher). */
     data class CalendarEvent(val title: String, val startMillis: Long, val endMillis: Long) : LocalIntent
+
+    /**
+     * Alarme système à une heure absolue (« mets une alarme à 7h30 »).
+     * Pré-remplie dans l'application Horloge : l'utilisateur valide lui-même,
+     * Nexus ne programme jamais de réveil sans confirmation visible.
+     */
+    data class Alarm(val hour: Int, val minute: Int) : LocalIntent
+
+    /**
+     * Ouverture d'un réglage Android (« ouvre les paramètres Wi-Fi »).
+     * [key] suit les mêmes valeurs que DeviceManager : wifi, bluetooth,
+     * network, location, display, sound, data, app_details, general.
+     */
+    data class DeviceSettings(val key: String) : LocalIntent
 
     /** Lire ce qui est affiché à l'écran (accessibilité). */
     data object ReadScreen : LocalIntent

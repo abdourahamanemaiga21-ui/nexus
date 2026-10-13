@@ -32,12 +32,16 @@ object ActionParsers {
     private val relativeHours = Regex("""(?i)dans\s+(\d{1,2})\s*(?:heure|heures|h)\b""")
     private val relativeDays = Regex("""(?i)dans\s+(\d{1,2})\s*(?:jour|jours)\b""")
     private val relativeWeeks = Regex("""(?i)dans\s+(\d{1,2})\s*(?:semaine|semaines)\b""")
-    private val demain = Regex("""(?i)\bdemain\b""")
-    private val apresDemain = Regex("""(?i)\bapr[èe]s[- ]?demain\b""")
-    private val midi = Regex("""(?i)\bmidi\b""")
-    private val minuit = Regex("""(?i)\bminuit\b""")
-    private val duSoir = Regex("""(?i)\bdu\s+soir\b""")
-    private val weekdayRegex = Regex("""(?i)\b(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b""")
+    // Phase 9 : les mêmes expressions en anglais (l'app est bilingue).
+    private val demain = Regex("""(?i)\b(demain|tomorrow)\b""")
+    private val apresDemain = Regex("""(?i)\b(apr[èe]s[- ]?demain|the day after tomorrow)\b""")
+    private val midi = Regex("""(?i)\b(midi|noon)\b""")
+    private val minuit = Regex("""(?i)\b(minuit|midnight)\b""")
+    /** Marqueur de soirée : « à 8h du soir » → 20h (heures 1..11 seulement). */
+    private val duSoir = Regex("""(?i)\b(soir|in\s+the\s+evening|evening|tonight)\b""")
+    private val weekdayRegex = Regex(
+        """(?i)\b(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""",
+    )
 
     private val weekdays: Map<String, java.time.DayOfWeek> = mapOf(
         "lundi" to java.time.DayOfWeek.MONDAY,
@@ -47,12 +51,22 @@ object ActionParsers {
         "vendredi" to java.time.DayOfWeek.FRIDAY,
         "samedi" to java.time.DayOfWeek.SATURDAY,
         "dimanche" to java.time.DayOfWeek.SUNDAY,
+        "monday" to java.time.DayOfWeek.MONDAY,
+        "tuesday" to java.time.DayOfWeek.TUESDAY,
+        "wednesday" to java.time.DayOfWeek.WEDNESDAY,
+        "thursday" to java.time.DayOfWeek.THURSDAY,
+        "friday" to java.time.DayOfWeek.FRIDAY,
+        "saturday" to java.time.DayOfWeek.SATURDAY,
+        "sunday" to java.time.DayOfWeek.SUNDAY,
     )
 
-    /** 18h30 / 18:30, puis 18h, 9 h... (le premier motif gagnant est retenu). */
+    /** 18h30 / 18:30, puis 18h, 9 h, puis 8am / 8 pm (le premier motif gagnant). */
     private val timePatterns: List<Regex> = listOf(
         Regex("""(?i)\b(\d{1,2})\s*[:h]\s*(\d{2})\b"""),
         Regex("""(?i)\b(\d{1,2})\s*h\b"""),
+        Regex("""(?i)\b(\d{1,2})\s*(am|pm)\b"""),
+        // « à 8 », « at 8 » : heure ronde sans suffixe (dernier recours).
+        Regex("""(?i)\b(?:à|a|at)\s+(\d{1,2})\b"""),
     )
 
     private const val MAX_DAYS_AHEAD = 366L
@@ -155,8 +169,18 @@ object ActionParsers {
         for (pattern in timePatterns) {
             val m = pattern.find(text) ?: continue
             val hour = m.groupValues[1].toIntOrNull() ?: continue
-            val minute = if (m.groupValues.size >= 3) m.groupValues[2].toIntOrNull() ?: 0 else 0
+            val second = m.groupValues.getOrNull(2).orEmpty()
+            // « am » / « pm » occupent la même place que les minutes : on les
+            // distingue avant de convertir.
+            val meridiem = if (second.equals("am", true) || second.equals("pm", true)) {
+                second.lowercase()
+            } else {
+                ""
+            }
+            val minute = if (meridiem.isEmpty()) second.toIntOrNull() ?: 0 else 0
             var adjustedHour = hour
+            if (meridiem == "pm" && hour in 1..11) adjustedHour = hour + 12
+            if (meridiem == "am" && hour == 12) adjustedHour = 0
             if (duSoir.containsMatchIn(text) && hour in 1..11) adjustedHour = hour + 12
             if (adjustedHour !in 0..23 || minute !in 0..59) continue
             return LocalTime.of(adjustedHour, minute)

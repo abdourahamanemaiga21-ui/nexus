@@ -71,6 +71,34 @@ object NexusBackgroundExecutor {
         "Contrôle média indisponible."
     }
 
+    /** Ouvre un panneau de réglages Android (Wi-Fi, Bluetooth, son...). */
+    fun openSettings(context: Context, key: String): String = when (
+        val result = AndroidGateways.AndroidSettingsLauncher(context).open(key)
+    ) {
+        is ToolResult.Success -> result.message
+        is ToolResult.Unavailable -> result.reason
+        is ToolResult.PermissionRequired -> result.message
+        is ToolResult.NotFound -> result.message
+        is ToolResult.InvalidInput -> result.message
+        is ToolResult.Cancelled -> result.message
+        is ToolResult.Failure -> result.message
+    }
+
+    /** Alarme système pré-remplie depuis la notification (même règle : visible). */
+    fun alarm(context: Context, hour: Int, minute: Int): String = try {
+        val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+            putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Nexus")
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        "Alarme préparée — valide-la dans l'application Horloge."
+    } catch (_: Exception) {
+        "Horloge indisponible sur cet appareil."
+    }
+
     fun calendar(context: Context, event: LocalIntent.CalendarEvent): String = try {
         val intent = Intent(Intent.ACTION_INSERT).setData(android.provider.CalendarContract.Events.CONTENT_URI)
             .putExtra(android.provider.CalendarContract.Events.TITLE, event.title)

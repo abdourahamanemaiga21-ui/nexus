@@ -49,6 +49,22 @@ class ActionParsersTest {
     }
 
     @Test
+    fun `tomorrow at 8am est compris comme demain 8h`() {
+        val result = parse("tomorrow at 8am")
+        assertIs<ActionParsers.ParsedWhen.At>(result)
+        val expected = now.toLocalDate().plusDays(1).atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(expected, result.epochMillis)
+    }
+
+    @Test
+    fun `tonight at 8 est compris comme ce soir 20h`() {
+        val result = parse("tonight at 8")
+        assertIs<ActionParsers.ParsedWhen.At>(result)
+        val expected = now.toLocalDate().atTime(20, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(expected, result.epochMillis)
+    }
+
+    @Test
     fun `demain a 8h produit le bon jour`() {
         val result = parse("demain à 8h")
         assertIs<ActionParsers.ParsedWhen.At>(result)
