@@ -21,9 +21,12 @@ import com.nexus.assistant.android.AndroidActionExecutor
 import com.nexus.assistant.android.ConnectionStatus
 import com.nexus.assistant.android.NetworkStatusSource
 import com.nexus.assistant.core.ToolResult
+import com.nexus.assistant.core.agent.ActionDirectives
 import com.nexus.assistant.core.agent.AgentPlanParser
 import com.nexus.assistant.core.agent.AgentRunner
+import com.nexus.assistant.core.agent.AiDirective
 import com.nexus.assistant.core.agent.ConfirmationGate
+import com.nexus.assistant.core.tools.ActionParsers
 import com.nexus.assistant.core.local.ChatLine
 import com.nexus.assistant.core.local.ClientAction
 import com.nexus.assistant.core.local.CoreState
@@ -550,6 +553,149 @@ class NexusViewModel(
         is ToolResult.Failure -> result.message
     }
 
+    /**
+     * Exécute les actions que l'IA a réellement demandées ([ACTION:…]).
+     *
+     * Les actions ordinaires partent tout de suite (ouvrir une app, chercher,
+     * média, mémoriser, note, rappel) ; les actions sensibles (appel, SMS,
+     * e-mail, calendrier) passent par la même confirmation visible que
+     * l'agent. Une action inconnue est dite telle quelle : jamais simulée.
+     */
+    private suspend fun runAiDirectives(directives: List<AiDirective>, fromVoice: Boolean) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        fun cancelled(what: String) = addAssistant(
+            if (fr) "$what : annulé." else "$what: cancelled.",
+            fromVoice,
+        )
+        fun incomplete(message: String) = addAssistant(message, fromVoice)
+
+        directives.forEach { directive ->
+            val arg = directive.first
+            when (directive.action) {
+                "open_app" -> runTool(fromVoice) { executor?.launchApp(arg) ?: toolUnavailable() }
+                "open_url" -> runTool(fromVoice) { executor?.open(arg) ?: toolUnavailable() }
+                "search" -> runTool(fromVoice) {
+                    executor?.open(LocalIntentEngine.googleSearchUrl(arg)) ?: toolUnavailable()
+                }
+                "youtube" -> runTool(fromVoice) {
+                    executor?.open(LocalIntentEngine.youtubeSearchUrl(arg)) ?: toolUnavailable()
+                }
+                "maps" -> runTool(fromVoice) {
+                    executor?.open(LocalIntentEngine.mapsSearchUrl(arg)) ?: toolUnavailable()
+                }
+                "settings" -> runTool(fromVoice) {
+                    executor?.openSettings(arg.ifBlank { "general" }) ?: toolUnavailable()
+                }
+                "media_play" -> runTool(fromVoice) { executor?.mediaCommand(MediaCommand.PLAY) ?: toolUnavailable() }
+                "media_pause" -> runTool(fromVoice) { executor?.mediaCommand(MediaCommand.PAUSE) ?: toolUnavailable() }
+                "media_next" -> runTool(fromVoice) { executor?.mediaCommand(MediaCommand.NEXT) ?: toolUnavailable() }
+                "media_previous" -> runTool(fromVoice) { executor?.mediaCommand(MediaCommand.PREVIOUS) ?: toolUnavailable() }
+
+                "memory" -> if (arg.isBlank()) {
+                    incomplete(if (fr) "Rien à mémoriser." else "Nothing to remember.")
+                } else {
+                    store.addMemory(arg)
+                    _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
+                    feedback(if (fr) "Mémorisé" else "Remembered")
+                }
+
+                "note" -> if (arg.isBlank()) {
+                    incomplete(if (fr) "Note vide." else "Empty note.")
+                } else {
+                    val body = directive.args.drop(1).joinToString(" | ").trim().ifBlank { arg }
+                    store.addNote(arg, body)
+                    _ui.update { it.copy(notes = store.snapshot.notes) }
+                    feedback(if (fr) "Note enregistrée" else "Note saved")
+                }
+
+                "reminder" -> {
+                    val text = directive.args.getOrNull(0)?.trim().orEmpty()
+                    val at = parseWhenText(directive.args.getOrNull(1)?.trim().orEmpty())
+                    if (text.isEmpty() || at == null) {
+                        incomplete(
+                            if (fr) "Rappel incomplet : dis-moi quoi et quand (par exemple « dans 30 minutes »)."
+                            else "Incomplete reminder: tell me what and when (for example “in 30 minutes”).",
+                        )
+                    } else {
+                        store.addReminder(text, at)
+                        _ui.update { it.copy(reminders = store.snapshot.reminders) }
+                        executor?.scheduleReminder(at, "Nexus", "Rappel : $text")
+                        feedback(if (fr) "Rappel créé" else "Reminder set")
+                    }
+                }
+
+                "call" -> if (arg.isBlank()) {
+                    incomplete(if (fr) "Quel numéro dois-je appeler ?" else "Which number should I call?")
+                } else if (askConfirmation(if (fr) "Appeler $arg" else "Call $arg")) {
+                    runTool(fromVoice) { executor?.call(arg) ?: toolUnavailable() }
+                } else {
+                    cancelled(if (fr) "Appel" else "Call")
+                }
+
+                "sms" -> {
+                    val body = directive.args.getOrNull(1)?.trim().orEmpty()
+                    when {
+                        arg.isBlank() -> incomplete(if (fr) "À quel numéro envoyer le SMS ?" else "Which number should I text?")
+                        askConfirmation(if (fr) "Écrire un SMS à $arg" else "Text $arg") ->
+                            runTool(fromVoice) { executor?.sms(arg, body) ?: toolUnavailable() }
+                        else -> cancelled(if (fr) "SMS" else "Text")
+                    }
+                }
+
+                "email" -> {
+                    val subject = directive.args.getOrNull(1)?.trim().orEmpty()
+                    val body = directive.args.drop(2).joinToString(" | ").trim()
+                    when {
+                        arg.isBlank() -> incomplete(if (fr) "À quelle adresse envoyer l'e-mail ?" else "Which address should I email?")
+                        askConfirmation(if (fr) "Préparer un e-mail à $arg" else "Prepare an email to $arg") ->
+                            runTool(fromVoice) { executor?.email(arg, subject, body) ?: toolUnavailable() }
+                        else -> cancelled(if (fr) "E-mail" else "Email")
+                    }
+                }
+
+                "calendar" -> {
+                    val start = parseWhenText(directive.args.getOrNull(1)?.trim().orEmpty())
+                    when {
+                        arg.isBlank() || start == null -> incomplete(
+                            if (fr) "Événement incomplet : dis-moi le titre et le moment (par exemple « demain à 15h »)."
+                            else "Incomplete event: tell me the title and the time (for example “tomorrow at 3pm”).",
+                        )
+                        askConfirmation(if (fr) "Ajouter « $arg » au calendrier" else "Add “$arg” to the calendar") ->
+                            runTool(fromVoice) {
+                                executor?.calendarEvent(start, start + 3600_000L, arg) ?: toolUnavailable()
+                            }
+                        else -> cancelled(if (fr) "Événement" else "Event")
+                    }
+                }
+
+                else -> addAssistant(
+                    if (fr) "Je ne sais pas encore faire « ${directive.action} »."
+                    else "I can't do “${directive.action}” yet.",
+                    fromVoice,
+                )
+            }
+        }
+    }
+
+    /**
+     * Instant absolu d'une expression de temps venue de l'IA, ou null si
+     * l'expression n'est pas exploitable : on préfère demander une précision
+     * plutôt que programmer un rappel à une heure inventée.
+     */
+    private fun parseWhenText(text: String): Long? {
+        if (text.isBlank()) return null
+        val parsed = try {
+            ActionParsers.parseWhen(
+                text,
+                java.time.LocalDateTime.now(),
+                java.time.ZoneId.systemDefault(),
+            )
+        } catch (_: Exception) {
+            null
+        }
+        return (parsed as? ActionParsers.ParsedWhen.At)?.epochMillis
+    }
+
     private fun runTool(fromVoice: Boolean, block: () -> ToolResult) {
         setCore(CoreState.EXECUTING)
         val result = try { block() } catch (_: Exception) { toolUnavailable() }
@@ -608,15 +754,18 @@ class NexusViewModel(
                 is AiResult.Success -> {
                     // Santé réelle : repli = réponse servie par un autre modèle.
                     _aiHealth.value = if (result.reply.usedFallback) AiHealth.DEGRADED else AiHealth.OK
-                    val raw = result.reply.text
+                    // Marqueurs d'action de l'IA (« [ACTION:open_app|WhatsApp] ») :
+                    // retirés du texte affiché, puis réellement exécutés.
+                    val (reply, directives) = ActionDirectives.parse(result.reply.text)
                     val dir = Regex("\\[MEMORISE:\\s*(.+?)\\]", RegexOption.IGNORE_CASE)
-                    val facts = dir.findAll(raw).map { it.groupValues[1].trim() }.filter { it.length > 2 }.toList()
-                    val cleaned = com.nexus.assistant.core.local.ResponseText.clean(dir.replace(raw, ""))
+                    val facts = dir.findAll(reply).map { it.groupValues[1].trim() }.filter { it.length > 2 }.toList()
+                    val cleaned = com.nexus.assistant.core.local.ResponseText.clean(dir.replace(reply, ""))
                     facts.forEach { fact ->
                         store.addMemory(fact)
                         _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
                     }
-                    addAssistant(cleaned.ifBlank { raw }, fromVoice)
+                    addAssistant(cleaned.ifBlank { reply }, fromVoice)
+                    if (directives.isNotEmpty()) runAiDirectives(directives, fromVoice)
                     // Un tour réussi peut libérer la boîte d'envoi.
                     drainOutbox()
                 }
