@@ -11,98 +11,100 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Journal de plantage et de démarrage, écrit À L'EXTÉRIEUR de l'application.
+ * Journal de démarrage et de plantage, écrit HORS de l'application.
  *
- * Pourquoi : sur le téléphone de test, un plantage au démarrage ne laisse
- * aucune trace consultable (logcat n'est pas lisible hors de l'app). Ce
- * journal dépose dans `Download/nexus-crash.txt` :
- *  - chaque étape franchie du démarrage ([mark]) — si le plantage n'est pas
- *    une exception Java (ANR, arrêt système), la dernière étape inscrite dit
- *    exactement où l'application s'est arrêtée ;
- *  - la trace complète du dernier plantage ([write]).
+ * Pourquoi : sur un téléphone réel, un plantage au démarrage ne laisse aucune
+ * trace consultable (logcat n'est pas lisible hors de l'application). Ce
+ * journal est donc déposé dans `Download/nexus-crash.txt`, où l'utilisateur —
+ * ou l'outil de diagnostic — peut le lire :
+ *  - les jalons ([mark]) disent jusqu'où le démarrage est allé, même quand le
+ *    plantage n'est pas une exception Java (arrêt système, ANR) ;
+ *  - la trace complète est ajoutée par [write].
  *
- * Écriture en « best effort » : jamais cette journalisation ne doit elle-même
- * faire tomber l'application.
+ * Les jalons restent d'abord EN MÉMOIRE : aucune entrée/sortie pendant le
+ * démarrage, donc aucun ralentissement de l'ouverture. Le disque n'est touché
+ * qu'une fois, à la fin du démarrage ([flush], en arrière-plan) ou juste avant
+ * la mort du processus en cas de plantage ([write]).
  */
 object CrashLog {
 
     const val FILE_NAME = "nexus-crash.txt"
 
-    /** Étape franchie du démarrage (append). */
-    fun mark(context: Context, step: String) {
-        val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-        append(context, "[$stamp] $step", reset = false)
+    private val lock = Any()
+    private val pending = mutableListOf<String>()
+
+    private fun stamp(pattern: String): String =
+        SimpleDateFormat(pattern, Locale.US).format(Date())
+
+    /** Nouvelle session : le journal repart de zéro. */
+    fun startSession() {
+        synchronized(lock) {
+            pending.clear()
+            pending += "===== DÉMARRAGE ${stamp("yyyy-MM-dd HH:mm:ss")} ====="
+        }
     }
 
-    /** Trace complète du plantage (append). */
+    /** Étape franchie du démarrage (mémoire seulement). */
+    fun mark(step: String) {
+        val line = "[${stamp("HH:mm:ss.SSS")}] $step"
+        synchronized(lock) { pending += line }
+    }
+
+    /** Démarrage réussi : dépôt du journal sans bloquer l'interface. */
+    fun flush(context: Context) {
+        val text = snapshot() ?: return
+        Thread { runCatching { writeFiles(context, text) } }.start()
+    }
+
+    /** Plantage : écriture immédiate, tant que le processus est encore vivant. */
     fun write(context: Context, throwable: Throwable) {
-        val header = buildString {
-            appendLine()
-            appendLine("=== PLANTAGE ===")
-            appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("Appareil : ${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine(throwable.stackTraceToString())
+        synchronized(lock) {
+            pending += ""
+            pending += "=== PLANTAGE ==="
+            pending += "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+            pending += "Appareil : ${Build.MANUFACTURER} ${Build.MODEL}"
+            pending += throwable.stackTraceToString()
         }
-        append(context, header, reset = false)
+        val text = snapshot() ?: return
+        // Synchrone : le processus va mourir, c'est la dernière chance d'écrire.
+        runCatching { writeFiles(context, text) }
     }
 
-    /**
-     * Nouvelle session : le journal est REMIS À ZÉRO, pour ne garder que le
-     * démarrage courant (jalons + plantage éventuel) et ne pas grossir sans fin
-     * dans le dossier Téléchargements.
-     */
-    fun startSession(context: Context) {
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-        append(context, "===== DÉMARRAGE $stamp =====", reset = true)
+    private fun snapshot(): String? = synchronized(lock) {
+        if (pending.isEmpty()) null else pending.joinToString("\n") + "\n"
     }
 
-    private fun append(context: Context, text: String, reset: Boolean) {
-        // 1. Copie interne (toujours écrite, même sans accès partagé).
-        runCatching {
-            val file = File(context.filesDir, FILE_NAME)
-            if (reset) file.writeText(text + "\n") else file.appendText(text + "\n")
-        }
-        // 2. Copie partagée dans Download : lisible depuis Termux ou le
-        //    gestionnaire de fichiers, donc exploitable hors de l'app.
-        runCatching { writeToDownloads(context, text + "\n", reset) }
+    private fun writeFiles(context: Context, text: String) {
+        // Copie interne (toujours disponible) et copie partagée dans Download.
+        runCatching { File(context.filesDir, FILE_NAME).writeText(text) }
+        runCatching { writeToDownloads(context, text) }
     }
 
-    private fun writeToDownloads(context: Context, text: String, reset: Boolean) {
+    private fun writeToDownloads(context: Context, text: String) {
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
 
-            // Fichier existant : identifiant + taille (pour plafonner le journal).
-            var existingId: Long? = null
-            var existingSize = 0L
+            // On écrit toujours la session complète : on repart d'un fichier
+            // neuf (la suppression remplace le contenu, le mode « w » ne
+            // tronquant pas de façon fiable selon le fournisseur MediaStore).
             resolver.query(
                 collection,
-                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE),
+                arrayOf(MediaStore.MediaColumns._ID),
                 "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
                 arrayOf(FILE_NAME),
                 null,
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    existingId = cursor.getLong(0)
-                    existingSize = cursor.getLong(1)
+                while (cursor.moveToNext()) {
+                    resolver.delete(
+                        android.content.ContentUris.withAppendedId(collection, cursor.getLong(0)),
+                        null,
+                        null,
+                    )
                 }
             }
 
-            // Nouvelle session, ou journal devenu trop gros : on repart d'un
-            // fichier neuf. Suppression puis recréation, car le mode « w » ne
-            // tronque pas de façon fiable selon le fournisseur MediaStore.
-            if (existingId != null && (reset || existingSize > MAX_BYTES)) {
-                resolver.delete(
-                    android.content.ContentUris.withAppendedId(collection, existingId!!),
-                    null,
-                    null,
-                )
-                existingId = null
-            }
-
-            val target = existingId?.let {
-                android.content.ContentUris.withAppendedId(collection, it)
-            } ?: resolver.insert(
+            val target = resolver.insert(
                 collection,
                 ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME)
@@ -117,10 +119,7 @@ object CrashLog {
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 FILE_NAME,
             )
-            if (reset || file.length() > MAX_BYTES) file.writeText(text) else file.appendText(text)
+            file.writeText(text)
         }
     }
-
-    /** Plafond du journal : au-delà, il est recréé à neuf. */
-    private const val MAX_BYTES = 64_000L
 }

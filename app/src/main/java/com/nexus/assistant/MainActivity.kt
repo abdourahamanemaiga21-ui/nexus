@@ -93,7 +93,7 @@ class MainActivity : ComponentActivity() {
                 // Interruption vocale : le micro surveille pendant que Nexus parle.
                 val bargeIn = com.nexus.assistant.voice.AndroidBargeInMonitor(appContext)
 
-                com.nexus.assistant.CrashLog.mark(appContext, "factory : moteurs + store + gateways ok")
+                com.nexus.assistant.CrashLog.mark("factory : moteurs + store + gateways ok")
                 val settings = store.snapshot.settings
                 return NexusViewModel(
                     ai = engines.orchestrator(
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Jalons de démarrage : si l'application s'arrête sans exception Java,
         // le dernier jalon inscrit dit où (voir CrashLog → Download).
-        com.nexus.assistant.CrashLog.mark(this, "MainActivity.onCreate : début")
+        com.nexus.assistant.CrashLog.mark("MainActivity.onCreate : début")
 
         // Notifications : canaux + rappels/minuteurs/agent (API 33+).
         NotificationHelper.ensureChannels(this)
@@ -233,17 +233,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Réglage persisté : relance du wake word si actif au démarrage.
-        if (viewModel.ui.value.settings.wakeWord && !com.nexus.assistant.voice.WakeWordService.running) {
-            com.nexus.assistant.voice.WakeWordService.start(this)
-        }
-
-        // Réglage persisté actif mais service absent (redémarrage app) : relance.
-        if (viewModel.ui.value.settings.assistantActive && !NexusAssistantService.running) {
-            NexusAssistantService.start(this)
-        }
-
-        com.nexus.assistant.CrashLog.mark(this, "onCreate : avant setContent")
+        com.nexus.assistant.CrashLog.mark("onCreate : avant setContent")
 
         setContent {
             MaterialTheme(
@@ -258,6 +248,21 @@ class MainActivity : ComponentActivity() {
                 NexusRoot(viewModel)
             }
         }
-        com.nexus.assistant.CrashLog.mark(this, "onCreate : setContent posé")
+        com.nexus.assistant.CrashLog.mark("onCreate : setContent posé")
+
+        // Réglages persistés : relance du wake word / de l'assistant d'arrière-plan.
+        // APRÈS setContent, volontairement : l'écran s'affiche d'abord, ces
+        // services (micro, reconnaissance vocale) s'initialisent ensuite. Les
+        // démarrer avant faisait patienter l'utilisateur sur un écran vide.
+        if (viewModel.ui.value.settings.wakeWord && !com.nexus.assistant.voice.WakeWordService.running) {
+            com.nexus.assistant.voice.WakeWordService.start(this)
+        }
+        if (viewModel.ui.value.settings.assistantActive && !NexusAssistantService.running) {
+            NexusAssistantService.start(this)
+        }
+
+        // Démarrage réussi : le journal part en arrière-plan, sans retarder
+        // l'affichage. En cas de plantage, il serait écrit autrement ([CrashLog.write]).
+        com.nexus.assistant.CrashLog.flush(this)
     }
 }

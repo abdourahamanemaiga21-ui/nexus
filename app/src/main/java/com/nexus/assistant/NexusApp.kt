@@ -13,8 +13,8 @@ class NexusApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        CrashLog.startSession(this)
-        CrashLog.mark(this, "NexusApp.onCreate")
+        CrashLog.startSession()
+        CrashLog.mark("NexusApp.onCreate")
 
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
