@@ -92,6 +92,12 @@ class NexusViewModel(
         val error: String? = null,
         val now: Long = System.currentTimeMillis(),
         val pendingConfirmation: String? = null,
+        /**
+         * Les notifications sont refusées : la demande de confirmation
+         * n'arrive donc que dans l'application. Affiché pour le dire
+         * franchement et proposer de les autoriser.
+         */
+        val notificationsBlocked: Boolean = false,
         /** Sélecteur « STYLE DE L'ORBE » superposé (appui long + réglages). */
         val orbPicker: Boolean = false,
         /** Messages écrits mais pas encore traités (Nexus occupé ou IA en panne). */
@@ -140,6 +146,16 @@ class NexusViewModel(
     var onConfirmationRequested: ((String) -> Unit)? = null
     /** La demande n'est plus d'actualité : la notification est retirée. */
     var onConfirmationDismissed: (() -> Unit)? = null
+
+    /**
+     * Les notifications sont-elles autorisées sur l'appareil ? Une demande de
+     * confirmation ne peut pas promettre d'arriver « par notification » si
+     * l'utilisateur les a refusées : Nexus le dit et propose de les activer.
+     */
+    var notificationsBlocked: () -> Boolean = { false }
+
+    /** L'utilisateur demande à autoriser les notifications (bannière de confirmation). */
+    var onRequestNotificationPermission: (() -> Unit)? = null
     var onAssistantService: ((Boolean) -> Unit)? = null
     var onWakeWordService: ((Boolean) -> Unit)? = null
     var onShareChat: (() -> Unit)? = null
@@ -461,6 +477,15 @@ class NexusViewModel(
         store.addMessage(userLine)
         _ui.update { it.copy(messages = store.snapshot.messages, error = null) }
 
+        // Une confirmation est en attente : une réponse courte règle la
+        // demande au lieu de démarrer un second tour (qui produirait une
+        // deuxième demande que personne ne recevrait).
+        val waitingFor = _ui.value.pendingConfirmation
+        if (waitingFor != null) {
+            answerPendingConfirmation(text, waitingFor, fromVoice)
+            return
+        }
+
         val turn = PendingTurn(display, fromVoice, imageBase64)
         // Occupé : le message est affiché tout de suite et traité juste après.
         if (_ui.value.busy) {
@@ -469,6 +494,59 @@ class NexusViewModel(
             return
         }
         processTurn(turn)
+    }
+
+    /**
+     * Réponse à une confirmation en attente (voix, clavier ou bannière).
+     *
+     * Un oui/non clair tranche ; une réponse floue fait simplement répéter la
+     * demande. Jamais cela ne relance un tour complet : la demande reste la
+     * même, unique, et l'action sensible n'est jamais lancée sur du flou.
+     */
+    private fun answerPendingConfirmation(text: String, pending: String, fromVoice: Boolean) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        when (com.nexus.assistant.core.agent.ConfirmationAnswer.parse(text)) {
+            true -> {
+                confirmPending(true)
+                announceConfirmationReply(
+                    if (fr) "D'accord, je le fais." else "Okay, doing it.",
+                    fromVoice,
+                )
+            }
+            false -> {
+                confirmPending(false)
+                announceConfirmationReply(
+                    if (fr) "D'accord, c'est annulé." else "Okay, cancelled.",
+                    fromVoice,
+                )
+            }
+            null -> {
+                val question = if (fr) {
+                    "Réponds oui ou non pour « $pending »."
+                } else {
+                    "Answer yes or no for \u201c$pending\u201d."
+                }
+                addAssistant(question, fromVoice = true)
+                announceConfirmationReply(question, fromVoice)
+                // Voix : on réécoute, après la lecture de la question, pour ne
+                // pas la reconnaître soi-même comme une réponse.
+                if (fromVoice) {
+                    viewModelScope.launch {
+                        delay(900)
+                        if (_ui.value.pendingConfirmation != null) voice?.listenForConfirmation()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Une phrase unique, prononcée selon le même réglage que les réponses. */
+    private fun announceConfirmationReply(text: String, fromVoice: Boolean) {
+        if (fromVoice) {
+            if (shouldSpeakVoiceTurn()) directTts?.speak(text)
+        } else {
+            maybeSpeak(text, fromVoice = false)
+        }
     }
 
     /**
@@ -521,8 +599,10 @@ class NexusViewModel(
             is LocalIntent.Weather -> runWeather(local.location, fromVoice)
             is LocalIntent.Reply -> {
                 if (local.actions.isNotEmpty()) setCore(CoreState.EXECUTING)
-                applyActions(local.actions)
-                addAssistant(local.text, fromVoice, local.actions)
+                // Contact introuvable, permission refusée… : c'est le résultat
+                // réel qui parle, jamais la phrase optimiste en premier.
+                val applied = applyActions(local.actions, fromVoice)
+                if (applied) addAssistant(local.text, fromVoice, local.actions)
                 setCore(CoreState.IDLE)
             }
             is LocalIntent.OpenApp -> runTool(fromVoice) { executor?.launchApp(local.name) ?: toolUnavailable() }
@@ -626,7 +706,7 @@ class NexusViewModel(
 
                 "call" -> if (arg.isBlank()) {
                     incomplete(if (fr) "Quel numéro dois-je appeler ?" else "Which number should I call?")
-                } else if (askConfirmation(if (fr) "Appeler $arg" else "Call $arg")) {
+                } else if (askConfirmation(if (fr) "Appeler $arg" else "Call $arg", fromVoice)) {
                     runTool(fromVoice) { executor?.call(arg) ?: toolUnavailable() }
                 } else {
                     cancelled(if (fr) "Appel" else "Call")
@@ -636,7 +716,7 @@ class NexusViewModel(
                     val body = directive.args.getOrNull(1)?.trim().orEmpty()
                     when {
                         arg.isBlank() -> incomplete(if (fr) "À quel numéro envoyer le SMS ?" else "Which number should I text?")
-                        askConfirmation(if (fr) "Écrire un SMS à $arg" else "Text $arg") ->
+                        askConfirmation(if (fr) "Écrire un SMS à $arg" else "Text $arg", fromVoice) ->
                             runTool(fromVoice) { executor?.sms(arg, body) ?: toolUnavailable() }
                         else -> cancelled(if (fr) "SMS" else "Text")
                     }
@@ -647,7 +727,7 @@ class NexusViewModel(
                     val body = directive.args.drop(2).joinToString(" | ").trim()
                     when {
                         arg.isBlank() -> incomplete(if (fr) "À quelle adresse envoyer l'e-mail ?" else "Which address should I email?")
-                        askConfirmation(if (fr) "Préparer un e-mail à $arg" else "Prepare an email to $arg") ->
+                        askConfirmation(if (fr) "Préparer un e-mail à $arg" else "Prepare an email to $arg", fromVoice) ->
                             runTool(fromVoice) { executor?.email(arg, subject, body) ?: toolUnavailable() }
                         else -> cancelled(if (fr) "E-mail" else "Email")
                     }
@@ -660,7 +740,7 @@ class NexusViewModel(
                             if (fr) "Événement incomplet : dis-moi le titre et le moment (par exemple « demain à 15h »)."
                             else "Incomplete event: tell me the title and the time (for example “tomorrow at 3pm”).",
                         )
-                        askConfirmation(if (fr) "Ajouter « $arg » au calendrier" else "Add “$arg” to the calendar") ->
+                        askConfirmation(if (fr) "Ajouter « $arg » au calendrier" else "Add “$arg” to the calendar", fromVoice) ->
                             runTool(fromVoice) {
                                 executor?.calendarEvent(start, start + 3600_000L, arg) ?: toolUnavailable()
                             }
@@ -764,7 +844,13 @@ class NexusViewModel(
                         store.addMemory(fact)
                         _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
                     }
-                    addAssistant(cleaned.ifBlank { reply }, fromVoice)
+                    val shown = cleaned.ifBlank { reply }
+                    // Filet d'honnêteté : si le modèle annonce une confirmation
+                    // sans marqueur exécutable, aucune demande n'arrivera
+                    // jamais — on le dit au lieu de laisser attendre l'utilisateur.
+                    val note = com.nexus.assistant.core.agent.ActionDirectives
+                        .honestyNote(shown, directives.isNotEmpty(), settings.locale == Locale.FR)
+                    addAssistant(if (note == null) shown else "$shown\n$note", fromVoice)
                     if (directives.isNotEmpty()) runAiDirectives(directives, fromVoice)
                     // Un tour réussi peut libérer la boîte d'envoi.
                     drainOutbox()
@@ -945,7 +1031,7 @@ class NexusViewModel(
                                 if (key.isNotEmpty() && key in approvedThisMission) {
                                     true
                                 } else {
-                                    val accepted = askConfirmation(description)
+                                    val accepted = askConfirmation(description, fromVoice)
                                     if (accepted && key.isNotEmpty()) approvedThisMission += key
                                     accepted
                                 }
@@ -1109,7 +1195,16 @@ class NexusViewModel(
         directTts?.speak(text)
     }
 
-    private fun applyActions(actions: List<ClientAction>) {
+    /**
+     * Exécute les actions locales. Un échec d'appel ou de SMS (contact
+     * introuvable, numéro ambigu, permission refusée) est AFFICHÉ tel quel :
+     * si rien n'a été lancé, l'utilisateur le voit au lieu de lire une phrase
+     * qui prétend le contraire.
+     *
+     * @return true si aucune action n'a échoué de manière annoncée
+     */
+    private fun applyActions(actions: List<ClientAction>, fromVoice: Boolean): Boolean {
+        var allOk = true
         for (action in actions) {
             when (action) {
                 is ClientAction.Timer -> startTimer(action.seconds, action.label)
@@ -1138,10 +1233,24 @@ class NexusViewModel(
                 is ClientAction.Open -> executor?.open(action.url)
                 is ClientAction.Youtube -> executor?.open(action.url)
                 is ClientAction.Search -> executor?.open(action.url)
-                is ClientAction.Call -> executor?.call(action.number)
-                is ClientAction.Sms -> executor?.sms(action.number, action.body)
+                is ClientAction.Call -> allOk = reportAction(
+                    executor?.call(action.number) ?: toolUnavailable(),
+                    fromVoice,
+                ) && allOk
+                is ClientAction.Sms -> allOk = reportAction(
+                    executor?.sms(action.number, action.body) ?: toolUnavailable(),
+                    fromVoice,
+                ) && allOk
             }
         }
+        return allOk
+    }
+
+    /** true si le résultat est annoncé comme réussi (ou silencieux), false si un échec a été dit. */
+    private fun reportAction(result: ToolResult, fromVoice: Boolean): Boolean {
+        if (result is ToolResult.Success) return true
+        addAssistant(toolMessage(result), fromVoice)
+        return false
     }
 
     /**
@@ -1217,6 +1326,9 @@ class NexusViewModel(
 
     fun confirmPending(accepted: Boolean) = confirmGate.resolve(accepted)
 
+    /** Autorisation des notifications demandée depuis la bannière de confirmation. */
+    fun requestNotifications() = onRequestNotificationPermission?.invoke()
+
     /**
      * Demande une confirmation réellement visible : le message l'annonce, une
      * bannière s'affiche dans l'application quel que soit l'onglet, et une
@@ -1224,22 +1336,49 @@ class NexusViewModel(
      * Sans réponse au bout du délai, l'action est annulée, jamais suspendue
      * sans fin.
      */
-    private suspend fun askConfirmation(description: String): Boolean {
+    private suspend fun askConfirmation(description: String, fromVoice: Boolean = false): Boolean {
         val fr = store.snapshot.settings.locale == Locale.FR
+        // fromVoice = true pour ne pas doubler la lecture : l'annonce est
+        // prononcée une seule fois, explicitement, juste après.
         addAssistant(
             if (fr) "Confirme et je le fais tout de suite : $description."
             else "Confirm and I'll do it right away: $description.",
-            fromVoice = false,
+            fromVoice = true,
         )
-        _ui.update { it.copy(pendingConfirmation = description) }
+        val blocked = notificationsBlocked()
+        _ui.update { it.copy(pendingConfirmation = description, notificationsBlocked = blocked) }
         com.nexus.assistant.android.ConfirmationRelay.register { accepted -> confirmGate.resolve(accepted) }
         onConfirmationRequested?.invoke(description)
+        // La demande doit être perçue immédiatement : pendant qu'elle attend,
+        // le tour reste « occupé », donc la synthèse vocale du tour ne la lirait
+        // qu'à la fin. On l'annonce tout de suite et, en vocal, le micro
+        // réécoute pour accepter un simple « oui » / « non ».
+        val spoken = if (fr) {
+            "Confirmation : $description. Réponds oui ou non."
+        } else {
+            "Confirmation: $description. Answer yes or no."
+        }
+        val speakAnnouncement = (fromVoice && shouldSpeakVoiceTurn()) || shouldSpeakTextTurn()
+        if (speakAnnouncement) directTts?.speak(spoken)
+        if (fromVoice) {
+            // Le micro ne s'ouvre qu'une fois l'annonce prononcée : écouter
+            // pendant que le TTS parle ferait entendre notre propre voix.
+            viewModelScope.launch {
+                var waited = 0L
+                while (directTts?.isSpeaking() == true && waited < 8_000L) {
+                    delay(200)
+                    waited += 200
+                }
+                delay(250)
+                if (_ui.value.pendingConfirmation != null) voice?.listenForConfirmation()
+            }
+        }
         return try {
             confirmGate.await()
         } finally {
             com.nexus.assistant.android.ConfirmationRelay.register(null)
             onConfirmationDismissed?.invoke()
-            _ui.update { it.copy(pendingConfirmation = null) }
+            _ui.update { it.copy(pendingConfirmation = null, notificationsBlocked = false) }
         }
     }
     fun shareChat() = onShareChat?.invoke()

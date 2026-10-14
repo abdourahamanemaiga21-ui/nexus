@@ -94,6 +94,8 @@ fun NexusRoot(viewModel: NexusViewModel) {
                 french = ui.settings.locale == Locale.FR,
                 onConfirm = { viewModel.confirmPending(true) },
                 onCancel = { viewModel.confirmPending(false) },
+                notificationsBlocked = ui.notificationsBlocked,
+                onAllowNotifications = { viewModel.requestNotifications() },
             )
         }
 

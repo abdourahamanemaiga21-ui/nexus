@@ -122,6 +122,21 @@ class VoiceSession(
         return true
     }
 
+    /**
+     * Réécoute aussitôt pour une réponse courte (« oui » / « non ») pendant
+     * que le tour attend une confirmation. Le verrou « réponse en préparation »
+     * est volontairement ignoré : c'est ce même tour qui attend, donc le
+     * prochain résultat final sera intercepté comme une réponse — envoyé au
+     * cerveau par le chemin normal, qui reconnaît oui/non.
+     */
+    fun listenForConfirmation() {
+        if (_state.value == VoiceState.LISTENING) return // déjà à l'écoute
+        if (!speechEngine.hasMicrophonePermission) return
+        if (!speechEngine.isAvailable) return
+        _partial.value = ""
+        speechEngine.startListening()
+    }
+
     /** Arrêt manuel de l'écoute (l'utilisateur a appuyé pour couper le micro). */
     fun stopListening() {
         if (_state.value == VoiceState.LISTENING) {

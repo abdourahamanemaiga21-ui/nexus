@@ -15,7 +15,8 @@ import java.net.UnknownHostException
 
 /**
  * Fournisseur « OpenAI-compatible » réel : un seul code pour tous les services
- * qui exposent POST /chat/completions (Groq, xAI). La clé part en en-tête
+ * qui exposent POST /chat/completions (Groq, xAI, OpenAI, OpenRouter, Mistral,
+ * DeepSeek, Cerebras, Anthropic). La clé part en en-tête
  * `Authorization: Bearer`, jamais dans le corps ni les logs.
  *
  * Deux comportements qui évitent de casser quand un service renomme ses
@@ -37,6 +38,11 @@ class OpenAiCompatProvider(
     /** Ce service sait-il lire une image (vision) ? Sinon, réponse honnête. */
     private val supportsVision: Boolean = false,
     private val http: HttpExchange? = null,
+    /**
+     * Température du corps de requête. null = champ omis (certains services
+     * refusent toute valeur différente de 1 et répondraient 400 à chaque tour).
+     */
+    private val temperature: Double? = 0.7,
 ) : AIProvider {
 
     override val isAvailable: Boolean = true
@@ -117,7 +123,7 @@ class OpenAiCompatProvider(
         val dto = OpenAiRequest(
             model = model,
             messages = messages,
-            temperature = 0.7,
+            temperature = temperature,
             maxTokens = 1024,
         )
         return OpenAiJson.json.encodeToString(OpenAiRequest.serializer(), dto)

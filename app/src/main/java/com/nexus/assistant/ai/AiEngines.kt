@@ -3,8 +3,9 @@ package com.nexus.assistant.ai
 /**
  * Catalogue des moteurs IA de Nexus et construction de la chaîne d'appel.
  *
- * Trois moteurs sont branchés : Gemini (protocole dédié), Groq et xAI
- * (protocole « OpenAI-compatible », un seul code pour les deux). Un moteur
+ * Neuf moteurs sont branchés : Gemini (protocole dédié), puis huit services
+ * au protocole « OpenAI-compatible » (Groq, xAI, OpenAI, OpenRouter, Mistral,
+ * DeepSeek, Cerebras, Anthropic) : un seul code pour les huit. Un moteur
  * n'entre dans la chaîne que s'il a une clé enregistrée : un moteur muet ne
  * doit jamais faire échouer la réponse d'un autre.
  *
@@ -29,6 +30,11 @@ class AiEngineRegistry(
         val models: List<String>,
         val supportsVision: Boolean,
         val baseUrl: String? = null,
+        /**
+         * Température envoyée au service. null = champ omis du corps :
+         * Claude 4.7+ refuse toute valeur différente de 1 et répondrait 400.
+         */
+        val temperature: Double? = 0.7,
     ) {
         enum class Kind { GEMINI, OPENAI_COMPATIBLE }
     }
@@ -74,6 +80,57 @@ class AiEngineRegistry(
             baseUrl = "https://api.x.ai/v1",
             models = listOf("grok-4", "grok-3-mini"),
             supportsVision = false,
+        ),
+        Engine(
+            id = OPENAI,
+            label = "OpenAI",
+            kind = Engine.Kind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            models = listOf("gpt-5-mini", "gpt-4o-mini"),
+            supportsVision = true,
+        ),
+        Engine(
+            id = OPENROUTER,
+            label = "OpenRouter (400+ modèles)",
+            kind = Engine.Kind.OPENAI_COMPATIBLE,
+            baseUrl = "https://openrouter.ai/api/v1",
+            models = listOf("openai/gpt-4o-mini", "google/gemini-2.5-flash"),
+            supportsVision = true,
+        ),
+        Engine(
+            id = MISTRAL,
+            label = "Mistral AI",
+            kind = Engine.Kind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.mistral.ai/v1",
+            models = listOf("mistral-small-latest", "mistral-large-latest"),
+            supportsVision = false,
+        ),
+        Engine(
+            id = DEEPSEEK,
+            label = "DeepSeek",
+            kind = Engine.Kind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.deepseek.com/v1",
+            models = listOf("deepseek-chat", "deepseek-reasoner"),
+            supportsVision = false,
+        ),
+        Engine(
+            id = CEREBRAS,
+            label = "Cerebras (ultra-rapide)",
+            kind = Engine.Kind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.cerebras.ai/v1",
+            models = listOf("gpt-oss-120b", "qwen-3.8-27b"),
+            supportsVision = false,
+        ),
+        Engine(
+            id = ANTHROPIC,
+            label = "Anthropic (Claude)",
+            kind = Engine.Kind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.anthropic.com/v1",
+            models = listOf("claude-sonnet-4-6", "claude-opus-5-5"),
+            supportsVision = true,
+            // Couche de compatibilité OpenAI : le champ est omis, Claude 4.7+
+            // refusant toute température strictement inférieure à 1.
+            temperature = null,
         ),
     )
 
@@ -180,6 +237,7 @@ class AiEngineRegistry(
             timeoutMillis = TIMEOUT_MILLIS,
             supportsVision = engine.supportsVision,
             http = http,
+            temperature = engine.temperature,
         )
     }
 
@@ -187,6 +245,12 @@ class AiEngineRegistry(
         const val GEMINI = "gemini"
         const val GROQ = "groq"
         const val XAI = "xai"
+        const val OPENAI = "openai"
+        const val OPENROUTER = "openrouter"
+        const val MISTRAL = "mistral"
+        const val DEEPSEEK = "deepseek"
+        const val CEREBRAS = "cerebras"
+        const val ANTHROPIC = "anthropic"
 
         /** Délai par fournisseur avant de considérer qu'il ne répondra pas. */
         const val TIMEOUT_MILLIS = 12_000L

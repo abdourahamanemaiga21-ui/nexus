@@ -190,11 +190,29 @@ class LocalIntentEngineTest {
     }
 
     @Test
-    fun `appelle sans numero - reponse honnete`() {
+    fun `appelle par nom - le nom part vers le carnet d adresses`() {
         val hit = LocalIntentEngine.match("Appelle maman", fr)
         val reply = hit as LocalIntent.Reply
-        assertTrue(reply.actions.isEmpty())
-        assertTrue(reply.text.contains("numéro"))
+        val call = reply.actions.filterIsInstance<ClientAction.Call>().single()
+        // Aucun numéro n'est inventé : c'est ContactTarget qui résout le nom
+        // à l'exécution, sur l'appareil, et qui dit honnêtement s'il échoue.
+        assertEquals("maman", call.number)
+    }
+
+    @Test
+    fun `appelle par nom en anglais - le nom part aussi`() {
+        val hit = LocalIntentEngine.match("Call Mom", en)
+        val reply = hit as LocalIntent.Reply
+        assertEquals("Mom", reply.actions.filterIsInstance<ClientAction.Call>().single().number)
+    }
+
+    @Test
+    fun `sms par nom - destinataire et corps separes`() {
+        val hit = LocalIntentEngine.match("Envoie un SMS à Maman : je serai en retard", fr)
+        val reply = hit as LocalIntent.Reply
+        val sms = reply.actions.filterIsInstance<ClientAction.Sms>().single()
+        assertEquals("Maman", sms.number)
+        assertEquals("je serai en retard", sms.body)
     }
 
     @Test

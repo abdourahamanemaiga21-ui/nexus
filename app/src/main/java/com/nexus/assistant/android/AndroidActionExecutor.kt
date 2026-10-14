@@ -9,6 +9,8 @@ import com.nexus.assistant.core.local.MediaCommand
 import com.nexus.assistant.core.tools.AppLauncher
 import com.nexus.assistant.core.tools.BrowserLauncher
 import com.nexus.assistant.core.tools.CalendarLauncher
+import com.nexus.assistant.core.tools.ContactResolver
+import com.nexus.assistant.core.tools.ContactTarget
 import com.nexus.assistant.core.tools.DialerLauncher
 import com.nexus.assistant.core.tools.EmailLauncher
 import com.nexus.assistant.core.tools.MediaControllerGateway
@@ -33,6 +35,11 @@ class AndroidActionExecutor(
     private val calendarLauncher: CalendarLauncher? = null,
     private val mediaGateway: MediaControllerGateway? = null,
     private val emailLauncher: EmailLauncher? = null,
+    /**
+     * Carnet d'adresses de l'appareil : « appelle Maman » doit fonctionner par
+     * le nom, pas seulement avec un numéro tapé à la main. Absent en test JVM.
+     */
+    private val contacts: ContactResolver? = null,
 ) {
 
     private var nextReminderId = 1000
@@ -51,11 +58,23 @@ class AndroidActionExecutor(
         }
     }
 
-    /** Appel : composeur pré-rempli (jamais d'appel automatique). */
-    fun call(number: String): ToolResult = dialer.dial(number)
+    /**
+     * Appel : composeur pré-rempli (jamais d'appel automatique).
+     *
+     * [target] est un numéro ou un nom de contact : un nom est résolu dans le
+     * carnet d'adresses avant d'ouvrir le composeur. Sans résolution possible,
+     * le composeur ne s'ouvre pas et la réponse dit exactement pourquoi.
+     */
+    fun call(target: String): ToolResult = when (val outcome = ContactTarget.resolve(target, contacts)) {
+        is ContactTarget.Outcome.Ready -> dialer.dial(outcome.number)
+        is ContactTarget.Outcome.Unusable -> outcome.result
+    }
 
-    /** SMS : composeur pré-rempli. */
-    fun sms(number: String, body: String?): ToolResult = sms.compose(number, body.orEmpty())
+    /** SMS : composeur pré-rempli, destinataire résolu s'il est donné par son nom. */
+    fun sms(target: String, body: String?): ToolResult = when (val outcome = ContactTarget.resolve(target, contacts)) {
+        is ContactTarget.Outcome.Ready -> sms.compose(outcome.number, body.orEmpty())
+        is ContactTarget.Outcome.Unusable -> outcome.result
+    }
 
     /** Rappel local : AlarmManager + notification (gateways Phase H). */
     fun scheduleReminder(whenMillis: Long, title: String, body: String): ToolResult =

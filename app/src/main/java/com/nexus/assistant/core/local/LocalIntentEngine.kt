@@ -350,6 +350,30 @@ object LocalIntentEngine {
 
     private fun extractPhone(text: String): String? = PHONE_RE.find(text)?.groupValues?.get(1)?.trim()
 
+    /**
+     * Sépare destinataire et corps d'un SMS quand le destinataire est un nom :
+     * « envoie un sms à Maman : je serai en retard », « … disant que … ».
+     *
+     * Sans séparateur explicite, tout le reste est le destinataire et le corps
+     * reste vide : il sera écrit dans l'application de messagerie. Le corps
+     * n'est jamais deviné, et un « nom » de plus de trois mots n'en est pas un.
+     */
+    internal fun splitNameAndBody(rest: String): Pair<String, String?> {
+        val clean = rest.trim().trimEnd('.', '!', '?')
+        if (clean.isEmpty()) return "" to null
+        val separator = SMS_BODY_SPLIT.find(clean) ?: return clean to null
+        val target = clean.substring(0, separator.range.first).trim()
+        if (target.isEmpty() || target.split(' ').size > 3) return clean to null
+        val body = clean.substring(separator.range.last + 1).trim().ifEmpty { null }
+        return target to body
+    }
+
+    /** Séparateur corps/destinataire d'un SMS (« : », « disant que »…). */
+    private val SMS_BODY_SPLIT = Regex(
+        """\s*[:;]\s*|\s+(?:disant(?:\s+que)?|pour dire(?:\s+que)?|que)\s+""",
+        RegexOption.IGNORE_CASE,
+    )
+
     /** Détecte une commande média courte (« mets en pause », « piste suivante »…). */
     private fun mediaCommandOf(text: String): MediaCommand? {
         if (text.length > 48) return null
@@ -745,19 +769,22 @@ object LocalIntentEngine {
         }
 
         CALL_RE.find(text)?.let { m ->
-            val number = extractPhone(m.groupValues[1])
-            if (number != null) {
+            val raw = stripEnd(m.groupValues[1])
+            val number = extractPhone(raw)
+            // Numéro écrit : composeur direct. Nom seul (« appelle Maman ») :
+            // l'action part avec le nom, et c'est le carnet d'adresses de
+            // l'appareil qui le résout à l'exécution (ContactTarget). Nexus
+            // n'invente jamais un numéro : contact inconnu → message honnête.
+            val target = number ?: raw
+            if (target.isNotEmpty()) {
                 return LocalIntent.Reply(
-                    if (fr) "J'appelle $number." else "Calling $number.",
-                    listOf(ClientAction.Call(number, telUrl(number))),
+                    if (fr) "J'appelle $target." else "Calling $target.",
+                    listOf(ClientAction.Call(target, telUrl(target))),
                 )
             }
             return LocalIntent.Reply(
-                if (fr) {
-                    "Je n'ai pas lu les contacts ici. Donne-moi le numéro, par exemple « appelle +221 77 000 00 00 »."
-                } else {
-                    "I can't read contacts here. Give me the number, e.g. “call +1 555 0100”."
-                },
+                if (fr) "Qui dois-je appeler ? Dis-moi un nom ou un numéro."
+                else "Who should I call? Tell me a name or a number.",
             )
         }
 
@@ -776,9 +803,19 @@ object LocalIntentEngine {
                     listOf(ClientAction.Sms(number, smsUrl(number, body), body)),
                 )
             }
+            // Destinataire par son nom : le carnet d'adresses résout le numéro
+            // à l'exécution ; le corps est pris tel quel après un séparateur
+            // explicite (sinon il est écrit dans l'application de messagerie).
+            val (target, namedBody) = splitNameAndBody(rest)
+            if (target.isNotEmpty()) {
+                return LocalIntent.Reply(
+                    if (fr) "Je prépare un SMS à $target." else "Drafting a text to $target.",
+                    listOf(ClientAction.Sms(target, smsUrl(target, namedBody), namedBody)),
+                )
+            }
             return LocalIntent.Reply(
-                if (fr) "Donne-moi le numéro : « envoie un SMS à +221… »."
-                else "Give me the number: “send an SMS to +1…”",
+                if (fr) "À qui dois-je écrire ? Dis-moi un nom ou un numéro."
+                else "Who should I text? Tell me a name or a number.",
             )
         }
 

@@ -49,6 +49,9 @@ fun ConfirmationOverlay(
     french: Boolean,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
+    /** Notifications refusées : le hors-app est impossible, on le dit. */
+    notificationsBlocked: Boolean = false,
+    onAllowNotifications: (() -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -72,14 +75,36 @@ fun ConfirmationOverlay(
             )
             Text(text, fontSize = 14.sp, color = NexusDesign.Fg)
             Text(
-                if (french) {
-                    "Réponds ici ou depuis la notification. Sans réponse, l'action est annulée."
-                } else {
-                    "Answer here or from the notification. Without an answer, the action is cancelled."
+                when {
+                    notificationsBlocked && french ->
+                        "Notifications désactivées : cette fenêtre est le seul endroit où répondre. Autorise-les pour me répondre aussi hors de l'application."
+                    notificationsBlocked ->
+                        "Notifications are off: this window is the only place to answer. Allow them so you can also answer outside the app."
+                    french ->
+                        "Réponds ici, à la voix (« oui » / « non ») ou depuis la notification. Sans réponse, l'action est annulée."
+                    else ->
+                        "Answer here, by voice (“yes” / “no”) or from the notification. Without an answer, the action is cancelled."
                 },
                 fontSize = 11.sp,
                 color = NexusDesign.Dim,
             )
+            if (notificationsBlocked && onAllowNotifications != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NexusDesign.Raised, NexusDesign.ShapeSmall)
+                        .border(1.dp, NexusDesign.NexusRing, NexusDesign.ShapeSmall)
+                        .clickable(onClick = onAllowNotifications)
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (french) "Autoriser les notifications" else "Allow notifications",
+                        fontSize = 13.sp,
+                        color = NexusDesign.NexusBright,
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
                     modifier = Modifier

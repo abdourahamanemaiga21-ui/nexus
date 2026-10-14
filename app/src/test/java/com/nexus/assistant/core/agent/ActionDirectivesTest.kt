@@ -50,6 +50,42 @@ class ActionDirectivesTest {
         assertTrue("sms" in ActionDirectives.SENSITIVE)
     }
 
+    // --- Filet d'honnêteté -------------------------------------------------------
+
+    @Test
+    fun `promesse de demande sans action exécutable - la franchise est exigée`() {
+        val promesseFr = "D'accord, je vais te envoyer une demande de confirmation pour l'appel."
+        assertTrue(ActionDirectives.promisesUnseenAction(promesseFr))
+        val note = ActionDirectives.honestyNote(promesseFr, hasAction = false, fr = true)
+        assertTrue(note != null, "une promesse sans action doit être signalée")
+        assertTrue(note!!.contains("aucune action"), note)
+
+        val promesseEn = "I'll send a confirmation request before calling."
+        assertTrue(ActionDirectives.promisesUnseenAction(promesseEn))
+        val noteEn = ActionDirectives.honestyNote(promesseEn, hasAction = false, fr = false)
+        assertTrue(noteEn != null && noteEn.contains("haven't started"), noteEn.orEmpty())
+    }
+
+    @Test
+    fun `une action reellement demandee - pas de leçon d honnetete`() {
+        val (text, directives) = ActionDirectives.parse("J'appelle Maman.\n[ACTION:call|Maman]")
+        assertTrue(ActionDirectives.honestyNote(text, hasAction = directives.isNotEmpty(), fr = true) == null)
+    }
+
+    @Test
+    fun `un texte qui ne promet rien - pas de note`() {
+        listOf(
+            "Bien sûr, j'appelle Maman tout de suite.",
+            "Voici la météo à Dakar : 30 degrés, ciel dégagé.",
+            "Je n'ai lancé aucune action : reformule ton idée.",
+        ).forEach { text ->
+            assertTrue(
+                ActionDirectives.honestyNote(text, hasAction = false, fr = true) == null,
+                "aucune note attendue pour : $text",
+            )
+        }
+    }
+
     @Test
     fun `un texte sans marqueur est rendu tel quel`() {
         val original = "Salut !\nComment vas-tu ?\n\nVoici une liste :\n- un\n- deux"

@@ -47,6 +47,14 @@ object NotificationHelper {
         channels.forEach { manager.createNotificationChannel(it) }
     }
 
+    /**
+     * Les notifications sont-elles autorisées ? Sert à l'honnêteté de
+     * l'interface : si l'utilisateur les a refusées, la demande de
+     * confirmation ne pourra pas lui arriver hors-app, et Nexus le dit au
+     * lieu de prétendre « tu recevras une demande ».
+     */
+    fun notificationsAllowed(context: Context): Boolean = canPost(context)
+
     private fun canPost(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 33) return true
         return ContextCompat.checkSelfPermission(

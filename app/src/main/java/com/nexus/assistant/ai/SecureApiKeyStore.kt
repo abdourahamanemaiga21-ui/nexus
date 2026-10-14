@@ -11,7 +11,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stockage local sécurisé des clés API des moteurs IA (Gemini, Groq, xAI).
+ * Stockage local sécurisé des clés API des moteurs IA (Gemini, Groq, xAI,
+ * OpenAI, OpenRouter, Mistral, DeepSeek, Cerebras, Anthropic).
  *
  * - La clé est chiffrée (AES-GCM) par une clé Android Keystore non exportable
  *   et stockée chiffrée dans les préférences privées de l'app : rien en clair
@@ -43,7 +44,8 @@ class SecureApiKeyStore private constructor(
 
     /**
      * Clé du fournisseur : d'abord le stockage chiffré, sinon le fichier local
-     * non versionné (gemini.api_key=..., groq.api_key=..., xai.api_key=...).
+     * non versionné (gemini.api_key=..., groq.api_key=..., xai.api_key=...,
+     * openai.api_key=..., etc. — un bloc par moteur).
      * Retourne null si absent.
      */
     override fun getApiKey(providerId: String): String? {

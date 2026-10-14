@@ -30,13 +30,19 @@ import com.nexus.assistant.voice.AndroidTTSManager
 
 /**
  * Activity du nouveau Nexus (design + fonctionnalités du zip) posée sur le
- * projet Nexus AI : cerveau cloud (AIManager Gemini/Groq/xAI), gateways
+ * projet Nexus AI : cerveau cloud (AIManager : Gemini, OpenAI, Groq, xAI,
+ * OpenRouter, Mistral, DeepSeek, Cerebras, Anthropic), gateways
  * Phase H étendues (apps, réglages, calendrier, média, e-mail, navigateur,
  * composeur appel/SMS, AlarmManager), gateway vision écran (accessibilité),
  * service premier plan « assistant actif », notifications centralisées et
  * session vocale.
  */
 class MainActivity : ComponentActivity() {
+
+    private companion object {
+        const val PREFS_PERMS = "nexus_perms"
+        const val KEY_NOTIF_ASKED = "notif_asked"
+    }
 
     private val viewModel: NexusViewModel by viewModels {
         object : ViewModelProvider.Factory {
@@ -45,12 +51,13 @@ class MainActivity : ComponentActivity() {
                 val appContext = applicationContext
                 val keyStore = SecureApiKeyStore.create(appContext)
 
-                // Moteurs IA réels : Gemini (protocole dédié), Groq et xAI
-                // (protocole OpenAI-compatible). Le moteur principal est choisi
-                // dans les réglages, les autres moteurs configurés servent de
-                // secours. Délais courts : 12 s par moteur, bascule dès 4 s de
-                // lenteur, plafond de 25 s pour un tour. Les photos sont routées
-                // vers un moteur qui sait les lire.
+                // Moteurs IA réels : Gemini (protocole dédié) puis huit
+                // services compatibles OpenAI (OpenAI, Groq, xAI, OpenRouter,
+                // Mistral, DeepSeek, Cerebras, Anthropic). Le moteur principal
+                // est choisi dans les réglages, les autres moteurs configurés
+                // servent de secours. Délais courts : 12 s par moteur, bascule
+                // dès 4 s de lenteur, plafond de 25 s pour un tour. Les photos
+                // sont routées vers un moteur qui sait les lire.
                 val engines = AiEngineRegistry(keys = keyStore)
 
                 // Persistance locale du nouveau Nexus (réglages/mémoire/chat).
@@ -69,6 +76,9 @@ class MainActivity : ComponentActivity() {
                     calendarLauncher = AndroidGateways.AndroidCalendarLauncher(appContext),
                     mediaGateway = AndroidGateways.AndroidMediaControllerGateway(appContext),
                     emailLauncher = AndroidGateways.AndroidEmailLauncher(appContext),
+                    // Carnet d'adresses : « appelle Maman » / « envoie un SMS à
+                    // Maman » résolus par le nom, pas seulement par numéro.
+                    contacts = AndroidGateways.AndroidContactResolver(appContext),
                 )
 
                 // Vision écran : accessibilité (lecture/tap/défilement/global).
@@ -128,7 +138,11 @@ class MainActivity : ComponentActivity() {
         // Notifications : canaux + rappels/minuteurs/agent (API 33+).
         NotificationHelper.ensureChannels(this)
         if (Build.VERSION.SDK_INT >= 33) {
-            askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (!NotificationHelper.notificationsAllowed(this)) {
+                getSharedPreferences(PREFS_PERMS, MODE_PRIVATE)
+                    .edit().putBoolean(KEY_NOTIF_ASKED, true).apply()
+                askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
 
         // Minuteur terminé → notification.
@@ -149,6 +163,28 @@ class MainActivity : ComponentActivity() {
         }
         viewModel.onConfirmationDismissed = {
             NotificationHelper.cancelConfirmation(this)
+        }
+
+        // Notifications refusées : la demande ne peut arriver que dans
+        // l'écran. On le dit dans la bannière et on propose l'autorisation
+        // directement (dialogue, puis réglage système si Android refuse de
+        // le réafficher).
+        viewModel.notificationsBlocked = { !NotificationHelper.notificationsAllowed(this) }
+        viewModel.onRequestNotificationPermission = {
+            val asked = getSharedPreferences(PREFS_PERMS, MODE_PRIVATE)
+            if (!asked.getBoolean(KEY_NOTIF_ASKED, false)) {
+                asked.edit().putBoolean(KEY_NOTIF_ASKED, true).apply()
+                askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                // Refus définitif : Android ne redemande plus. On ouvre
+                // directement les réglages de notifications de l'application.
+                startActivity(
+                    android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+            }
         }
 
         // Assistant actif → service premier plan.

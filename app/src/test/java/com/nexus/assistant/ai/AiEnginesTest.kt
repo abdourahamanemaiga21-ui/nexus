@@ -51,13 +51,21 @@ class AiEnginesTest {
     }
 
     @Test
-    fun `trois moteurs sont proposes et leur etat reflete les cles`() {
+    fun `les moteurs proposes et leur etat refletent les cles`() {
         val keys = MemoryKeys(mutableMapOf("groq" to "k"))
         val registry = AiEngineRegistry(keys)
-        assertEquals(listOf("gemini", "groq", "xai"), registry.engineIds())
+        // Neuf moteurs : Gemini (protocole dédié) + huit services compatibles
+        // OpenAI. Ajouter un moteur est purement déclaratif (voir AiEngines).
+        assertEquals(
+            listOf(
+                "gemini", "groq", "xai", "openai", "openrouter",
+                "mistral", "deepseek", "cerebras", "anthropic",
+            ),
+            registry.engineIds(),
+        )
 
         val status = registry.status(emptyMap())
-        assertEquals(3, status.size)
+        assertEquals(9, status.size)
         assertFalse(status.first { it.id == "gemini" }.configured)
         assertTrue(status.first { it.id == "groq" }.configured)
         assertFalse(status.first { it.id == "xai" }.configured)

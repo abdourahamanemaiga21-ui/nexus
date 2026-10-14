@@ -132,7 +132,8 @@ data class NexusSettings(
     val smartOffline: Boolean = true,
     /**
      * Moteur IA principal choisi dans les réglages (identifiant du catalogue
-     * ai.AiEngineRegistry : "gemini", "groq", "xai"). Les autres moteurs
+     * ai.AiEngineRegistry : "gemini", "groq", "xai", "openai", "openrouter",
+     * "mistral", "deepseek", "cerebras", "anthropic"). Les autres moteurs
      * configurés restent en secours.
      */
     val aiProviderId: String = "gemini",

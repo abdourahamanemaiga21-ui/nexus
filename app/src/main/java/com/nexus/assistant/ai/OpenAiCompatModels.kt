@@ -25,7 +25,11 @@ object OpenAiJson {
 data class OpenAiRequest(
     val model: String,
     val messages: List<OpenAiMessage>,
-    val temperature: Double = 0.7,
+    /**
+     * null = champ omis du corps. Certains services (Claude 4.7+) refusent
+     * une température différente de 1 et répondraient 400 sur chaque tour.
+     */
+    val temperature: Double? = 0.7,
     @SerialName("max_tokens") val maxTokens: Int = 1024,
 )
 
