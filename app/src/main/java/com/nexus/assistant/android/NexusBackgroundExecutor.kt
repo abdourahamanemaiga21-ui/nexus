@@ -122,7 +122,13 @@ object NexusBackgroundExecutor {
                 context, label.hashCode(), intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
+            // Même règle que le programmateur de rappels : exact si Android
+            // l'autorise (API 31+ ne l'accorde plus d'office), sinon tolérant.
+            if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
+            }
         } catch (_: Exception) {
         }
     }

@@ -93,24 +93,23 @@ class AndroidActionExecutor(
         )
 
     /**
-     * Alarme système à une heure absolue : l'application Horloge s'ouvre
-     * pré-remplie (AlarmClock.ACTION_SET_ALARM) et l'utilisateur valide.
-     * Nexus ne programme jamais un réveil sans que l'utilisateur le voie.
+     * Alarme système à une heure absolue : l'alarme est réellement créée dans
+     * l'application Horloge (AlarmClock.ACTION_SET_ALARM + SKIP_UI), sans
+     * laisser l'utilisateur valider à la main — « mets une alarme à 7h » doit
+     * donner une alarme à 7h. L'application Horloge reste la propriétaire de
+     * l'alarme : elle est visible et modifiable dedans.
      */
     fun alarm(hour: Int, minute: Int): ToolResult = try {
         val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
             putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
             putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Nexus")
-            // SKIP_UI = false : l'utilisateur voit et valide l'alarme.
-            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+            // SKIP_UI = true : l'alarme est posée pour de bon.
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-        ToolResult.Success(
-            "J'ai préparé une alarme à ${heureLabel(hour, minute)}. " +
-                "Vérifie-la et valide-la dans l'application Horloge.",
-        )
+        ToolResult.Success("Alarme réglée à ${heureLabel(hour, minute)}.")
     } catch (e: android.content.ActivityNotFoundException) {
         ToolResult.Unavailable("Aucune application Horloge n'est disponible sur cet appareil.")
     } catch (e: SecurityException) {

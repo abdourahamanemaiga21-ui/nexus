@@ -119,34 +119,55 @@ object AndroidGateways {
             "sound" to Settings.ACTION_SOUND_SETTINGS,
             "data" to Settings.ACTION_DATA_ROAMING_SETTINGS,
             "app_details" to Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "alarms" to Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
             "general" to Settings.ACTION_SETTINGS,
+        )
+
+        /**
+         * Ce qu'Android permet réellement, dit franchement.
+         *
+         * Depuis Android 10, une application ne peut plus activer le Wi-Fi ni
+         * le Bluetooth elle-même : elle ne peut qu'ouvrir le panneau. Sans
+         * cette explication, l'utilisateur croit que la fonction est cassée.
+         */
+        private val honest: Map<String, String> = mapOf(
+            "wifi" to "J'ai ouvert les réglages Wi-Fi. Android n'autorise plus une application à " +
+                "activer le Wi-Fi elle-même : touche l'interrupteur pour l'activer.",
+            "bluetooth" to "J'ai ouvert les réglages Bluetooth. Android n'autorise plus une application " +
+                "à l'activer elle-même : touche l'interrupteur pour l'activer.",
+            "alarms" to "Voici l'écran « Alarmes et rappels » : autorise-le pour que mes rappels " +
+                "tombent à l'heure exacte.",
         )
 
         override fun open(key: String): ToolResult {
             val action = actions[key]
                 ?: return ToolResult.InvalidInput("Je ne connais pas ce réglage. Essaie Wi-Fi, Bluetooth, son, écran, localisation...")
-            return openAction(action)
+            return openAction(action, message = honest[key])
         }
 
         override fun openAppDetails(): ToolResult =
             openAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
 
-        private fun openAction(action: String, data: Uri? = null): ToolResult = try {
+        private fun openAction(action: String, data: Uri? = null, message: String? = null): ToolResult = try {
             context.startActivity(
                 Intent(action).apply {
                     this.data = data
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 },
             )
-            ToolResult.Success("J'ai ouvert le réglage demandé.")
+            ToolResult.Success(message ?: "J'ai ouvert le réglage demandé.")
         } catch (e: ActivityNotFoundException) {
-            // Certains panneaux n'existent pas selon les surcouches (MIUI...).
+            // Certains panneaux n'existent pas selon les surcouches (MIUI...) :
+            // on ouvre les paramètres généraux, sans prétendre avoir atteint
+            // l'écran demandé.
             context.startActivity(
                 Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
             ToolResult.Success("Ce réglage précis n'est pas accessible ; j'ai ouvert les paramètres généraux.")
         } catch (e: SecurityException) {
-            ToolResult.PermissionRequired("Android refuse cette ouverture : permission nécessaire.", "android.permission.INTERNET")
+            // Une ouverture de panneau ne dépend d'aucune permission de l'app :
+            // si le système refuse, c'est la surcouche — on le dit tel quel.
+            ToolResult.Failure("Android refuse d'ouvrir ce réglage sur cet appareil.", e.message)
         } catch (e: Exception) {
             ToolResult.Failure("Je n'ai pas pu ouvrir ce réglage.", e.message)
         }
@@ -293,22 +314,33 @@ object AndroidGateways {
         override fun schedule(id: Int, fireAtMillis: Long, title: String, body: String): ToolResult = try {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = pendingIntent(context, id, title, body)
-            // setExactAndAllowWhileIdle : précision requise pour un rappel ;
-            // API 31+ peut décaler en mode restrictif (comportement système).
-            am.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                fireAtMillis,
-                pi,
-            )
-            ToolResult.Success("Rappel programmé.")
+            if (exactAlarmsAllowed(am)) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAtMillis, pi)
+                ToolResult.Success("Rappel programmé.")
+            } else {
+                // Autorisation « alarmes et rappels » non accordée : avec une
+                // cible SDK 35, Android ne l'accorde plus d'office, et
+                // setExactAndAllowWhileIdle lève SecurityException. On
+                // programme quand même, en mode tolérant : un rappel
+                // approximatif vaut mieux qu'un rappel qui n'arrive jamais.
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAtMillis, pi)
+                ToolResult.Success(
+                    "Rappel programmé (heure approximative). Autorise « Alarmes et rappels » " +
+                        "dans les réglages pour une précision à la minute.",
+                )
+            }
         } catch (e: SecurityException) {
             ToolResult.PermissionRequired(
-                "Android limite les alarmes exactes : autorise-le dans les réglages.",
+                "Android refuse de programmer ce rappel : autorise « Alarmes et rappels » dans les réglages.",
                 "android.permission.SCHEDULE_EXACT_ALARM",
             )
         } catch (e: Exception) {
             ToolResult.Failure("Je n'ai pas pu programmer ce rappel.", e.message)
         }
+
+        /** Android 12+ : « alarmes exactes » n'est plus accordée d'office. */
+        private fun exactAlarmsAllowed(am: AlarmManager): Boolean =
+            android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
 
         override fun scheduledIds(): List<Int> = emptyList() // AlarmManager ne liste pas les alarmes
     }
