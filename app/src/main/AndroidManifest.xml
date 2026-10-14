@@ -57,6 +57,7 @@
     </queries>
 
     <application
+        android:name=".NexusApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -90,7 +91,7 @@
 
         <!-- Phases étendues : re-programmation des rappels après redémarrage. -->
         <receiver
-            android:name=".NexusBootReceiver"
+            android:name="com.nexus.assistant.android.NexusBootReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -99,7 +100,7 @@
 
         <!-- Phases étendues : assistant actif en arrière-plan. -->
         <service
-            android:name=".NexusAssistantService"
+            android:name="com.nexus.assistant.android.NexusAssistantService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -119,7 +120,7 @@
 
         <!-- Phases étendues : accessibilité (lecture d'écran + contrôle d'autres apps). -->
         <service
-            android:name=".NexusAccessibilityService"
+            android:name="com.nexus.assistant.android.NexusAccessibilityService"
             android:exported="false"
             android:label="Nexus"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

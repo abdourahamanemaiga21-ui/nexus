@@ -66,17 +66,23 @@ class WakeWordService : android.app.Service() {
 
     private fun startListeningLoop() {
         if (paused) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
-        stopRecognizer()
-        triggerHandled = false
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(listener)
-            startListening(
-                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                },
-            )
+        // Micro refusé, moteur de reconnaissance occupé, service système
+        // indisponible : jamais un plantage — on réessaiera avec attente.
+        try {
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+            stopRecognizer()
+            triggerHandled = false
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(listener)
+                startListening(
+                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    },
+                )
+            }
+        } catch (_: Exception) {
+            restart(failed = true)
         }
     }
 
@@ -123,15 +129,24 @@ class WakeWordService : android.app.Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        com.nexus.assistant.android.NotificationHelper.ensureChannels(this)
-        val notification = com.nexus.assistant.android.NotificationHelper.wakeWordNotification(this)
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(ID, notification)
+        // Le service ne doit jamais faire tomber l'application : un échec de
+        // mise au premier plan (permission, type de service restreint) arrête
+        // le service, pas Nexus.
+        return try {
+            com.nexus.assistant.android.NotificationHelper.ensureChannels(this)
+            val notification = com.nexus.assistant.android.NotificationHelper.wakeWordNotification(this)
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(ID, notification)
+            }
+            startListeningLoop()
+            START_STICKY
+        } catch (_: Exception) {
+            running = false
+            stopSelf()
+            START_NOT_STICKY
         }
-        startListeningLoop()
-        return START_STICKY
     }
 
     override fun onDestroy() {

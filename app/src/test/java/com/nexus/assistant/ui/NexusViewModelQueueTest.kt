@@ -17,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
@@ -91,6 +92,25 @@ class NexusViewModelQueueTest {
     )
 
     private fun step() = dispatcher.scheduler.runCurrent()
+
+    @Test
+    fun `la construction survit quand l etat reseau est deja en ligne`() {
+        // Main « immédiat » : comme sur le téléphone, le collecteur réseau livre
+        // l'état courant PENDANT le constructeur (Dispatchers.Main.immediate).
+        // Placé trop haut dans le corps de classe, ce collect appelait
+        // drainOutbox avant l'initialisation de la boîte d'envoi — plantage à
+        // chaque ouverture de l'application.
+        Dispatchers.setMain(UnconfinedTestDispatcher(dispatcher.scheduler))
+        val vm = NexusViewModel(
+            ai = FlakyAI(),
+            store = NexusStore(InMemoryKeyValueStore()),
+            networkSource = FakeNetwork(ConnectionStatus.ONLINE),
+            aiConfigured = { true },
+        )
+
+        assertEquals(0, vm.ui.value.pending)
+        assertEquals(0, vm.queuedCount)
+    }
 
     @Test
     fun `un message ecrit pendant que Nexus travaille est mis en file puis traite`() {

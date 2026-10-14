@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                 // Interruption vocale : le micro surveille pendant que Nexus parle.
                 val bargeIn = com.nexus.assistant.voice.AndroidBargeInMonitor(appContext)
 
+                com.nexus.assistant.CrashLog.mark(appContext, "factory : moteurs + store + gateways ok")
                 val settings = store.snapshot.settings
                 return NexusViewModel(
                     ai = engines.orchestrator(
@@ -140,6 +141,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Jalons de démarrage : si l'application s'arrête sans exception Java,
+        // le dernier jalon inscrit dit où (voir CrashLog → Download).
+        com.nexus.assistant.CrashLog.mark(this, "MainActivity.onCreate : début")
 
         // Notifications : canaux + rappels/minuteurs/agent (API 33+).
         NotificationHelper.ensureChannels(this)
@@ -239,6 +243,8 @@ class MainActivity : ComponentActivity() {
             NexusAssistantService.start(this)
         }
 
+        com.nexus.assistant.CrashLog.mark(this, "onCreate : avant setContent")
+
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -252,5 +258,6 @@ class MainActivity : ComponentActivity() {
                 NexusRoot(viewModel)
             }
         }
+        com.nexus.assistant.CrashLog.mark(this, "onCreate : setContent posé")
     }
 }

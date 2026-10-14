@@ -175,14 +175,6 @@ class NexusViewModel(
     init {
         hydrate()
         startTicker()
-        // Retour du réseau : on renvoie les messages gardés pendant la coupure.
-        networkSource?.let { source ->
-            viewModelScope.launch {
-                source.status.collect { status ->
-                    if (status == ConnectionStatus.ONLINE) drainOutbox(minIntervalMillis = 0L)
-                }
-            }
-        }
     }
 
     private fun hydrate() {
@@ -1430,6 +1422,27 @@ class NexusViewModel(
         }
     }
     fun shareChat() = onShareChat?.invoke()
+
+    /**
+     * Retour du réseau : on renvoie les messages gardés pendant la coupure.
+     *
+     * CE BLOC EST LE DERNIER DU CORPS DE CLASSE, volontairement.
+     * `viewModelScope` s'exécute sur `Dispatchers.Main.immediate` : le collect
+     * ci-dessous livre l'état courant **pendant le constructeur**. Placé plus
+     * haut (comme il l'était), il appelait [drainOutbox] avant que la boîte
+     * d'envoi ne soit initialisée — un NullPointerException à chaque ouverture
+     * de l'application. Ici, tous les champs existent quand le premier état
+     * réseau arrive.
+     */
+    init {
+        networkSource?.let { source ->
+            viewModelScope.launch {
+                source.status.collect { status ->
+                    if (status == ConnectionStatus.ONLINE) drainOutbox(minIntervalMillis = 0L)
+                }
+            }
+        }
+    }
 
     private companion object {
         /** Nombre d'échecs réseau tolérés pour un même message avant abandon. */

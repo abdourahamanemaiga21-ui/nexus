@@ -222,6 +222,16 @@ fun NexusScreen(
                     onCommands = { viewModel.setPanel(Panel.COMMANDS) },
                     onPhoto = { photoSheet = true },
                 )
+
+                // Trait de séparation : la zone d'écriture se détache nettement
+                // des commandes flottantes du bas (retour d'usage).
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(NexusDesign.HairlineStrong),
+                )
             }
         }
 

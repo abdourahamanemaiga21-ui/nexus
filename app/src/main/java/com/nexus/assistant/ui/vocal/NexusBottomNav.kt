@@ -55,7 +55,7 @@ private val RootTab.icon: ImageVector
  * basse). Le contenu des onglets DOIT le réserver : sinon la barre recouvre
  * ce qui touche le bas de l'écran (barre de saisie du Chat, contrôles vocaux).
  */
-val NexusNavSpace: Dp = 78.dp
+val NexusNavSpace: Dp = 90.dp
 
 /**
  * Barre de navigation arrondie et flottante : cinq entrées, l'entrée active
