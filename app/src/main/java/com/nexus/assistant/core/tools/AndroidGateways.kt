@@ -65,10 +65,17 @@ interface DialerLauncher {
     fun call(number: String): ToolResult
 }
 
-/** Préparation d'un SMS (composeur SMS pré-rempli, jamais d'envoi silencieux). */
+/** SMS : envoi réel (une fois la catégorie autorisée), sinon composeur. */
 interface SmsLauncher {
     /** Le corps peut être vide : Android ouvrira le composeur sur le destinataire. */
     fun compose(recipientAddress: String, body: String): ToolResult
+
+    /**
+     * Envoi réel du message par Nexus (SmsManager). Retourne
+     * [ToolResult.PermissionRequired] avec SEND_SMS si Android ne l'accorde
+     * pas encore, pour que l'utilisateur l'autorise une seule fois.
+     */
+    fun send(recipientAddress: String, body: String): ToolResult
 }
 
 /** Préparation d'un e-mail (client mail de l'utilisateur, aucun envoi auto). */

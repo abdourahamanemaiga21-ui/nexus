@@ -143,6 +143,13 @@ data class NexusSettings(
     val orbStyle: Int = 0,
     /** Teinte de l'orbe (index dans OrbTheme.list). */
     val orbTheme: Int = 0,
+    /**
+     * Catégories d'actions sensibles déjà autorisées globalement (identifiants
+     * de core.agent.ActionCategory : "calls", "messages", "email",
+     * "calendar"). L'autorisation est demandée une seule fois, au premier
+     * essai d'une catégorie ; ensuite ses actions partent directement.
+     */
+    val approvedCategories: Set<String> = emptySet(),
 )
 
 /** Commande média standard (gateway MediaControllerGateway). */

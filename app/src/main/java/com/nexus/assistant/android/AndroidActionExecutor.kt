@@ -66,13 +66,15 @@ class AndroidActionExecutor(
      * le composeur ne s'ouvre pas et la réponse dit exactement pourquoi.
      */
     fun call(target: String): ToolResult = when (val outcome = ContactTarget.resolve(target, contacts)) {
-        is ContactTarget.Outcome.Ready -> dialer.dial(outcome.number)
+        // Appel réel : Nexus lance l'appel lui-même (dialer.call → ACTION_CALL).
+        is ContactTarget.Outcome.Ready -> dialer.call(outcome.number)
         is ContactTarget.Outcome.Unusable -> outcome.result
     }
 
     /** SMS : composeur pré-rempli, destinataire résolu s'il est donné par son nom. */
     fun sms(target: String, body: String?): ToolResult = when (val outcome = ContactTarget.resolve(target, contacts)) {
-        is ContactTarget.Outcome.Ready -> sms.compose(outcome.number, body.orEmpty())
+        // Envoi réel : le message part, il n'attend plus de validation à l'écran.
+        is ContactTarget.Outcome.Ready -> sms.send(outcome.number, body.orEmpty())
         is ContactTarget.Outcome.Unusable -> outcome.result
     }
 

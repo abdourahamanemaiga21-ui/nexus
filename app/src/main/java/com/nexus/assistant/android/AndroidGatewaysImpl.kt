@@ -188,12 +188,42 @@ object AndroidGateways {
             ToolResult.Failure("Je n'ai pas pu ouvrir le composeur.", e.message)
         }
 
-        override fun call(number: String): ToolResult =
-            // Phase H : appel direct désactivé (sécurité) ; passer par le composeur.
-            dial(number)
+        /**
+         * Appel réel (ACTION_CALL) : Nexus compose et lance l'appel jusqu'au
+         * bout, sans s'arrêter sur le composeur. La permission CALL_PHONE est
+         * demandée une seule fois (catégorie « appels » autorisée) ; sans
+         * elle, on retombe sur le composeur pré-rempli au lieu d'échouer.
+         */
+        override fun call(number: String): ToolResult {
+            if (context.checkSelfPermission(android.Manifest.permission.CALL_PHONE) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return ToolResult.PermissionRequired(
+                    "Pour lancer l'appel moi-même, autorise « Téléphone » (appels). " +
+                        "En attendant, j'ouvre le composeur.",
+                    android.Manifest.permission.CALL_PHONE,
+                )
+            }
+            return try {
+                context.startActivity(
+                    Intent(Intent.ACTION_CALL, Uri.parse("tel:$number"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                ToolResult.Success("J'ai lancé l'appel à $number.")
+            } catch (e: ActivityNotFoundException) {
+                ToolResult.Unavailable("Aucune application téléphone n'est disponible sur cet appareil.")
+            } catch (e: SecurityException) {
+                ToolResult.PermissionRequired(
+                    "Android refuse l'appel direct : autorise les appels.",
+                    android.Manifest.permission.CALL_PHONE,
+                )
+            } catch (e: Exception) {
+                ToolResult.Failure("Je n'ai pas pu lancer cet appel.", e.message)
+            }
+        }
     }
 
-    /** ACTION_SENDTO smsto: pré-rempli, l'utilisateur vérifie puis envoie. */
+    /** SMS : envoi réel par Nexus, ou composeur pré-rempli en repli. */
     class AndroidSmsLauncher(private val context: Context) : SmsLauncher {
         override fun compose(recipientAddress: String, body: String): ToolResult = try {
             val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$recipientAddress")).apply {
@@ -206,6 +236,43 @@ object AndroidGateways {
             ToolResult.Unavailable("Aucune application SMS n'est disponible sur cet appareil.")
         } catch (e: Exception) {
             ToolResult.Failure("Je n'ai pas pu préparer le SMS.", e.message)
+        }
+
+        /**
+         * Envoi réel (SmsManager) : le message part, il n'attend plus de
+         * validation à l'écran. Permission SEND_SMS demandée une seule fois.
+         */
+        override fun send(recipientAddress: String, body: String): ToolResult {
+            if (context.checkSelfPermission(android.Manifest.permission.SEND_SMS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return ToolResult.PermissionRequired(
+                    "Pour envoyer le SMS moi-même, autorise « Envoyer des SMS ».",
+                    android.Manifest.permission.SEND_SMS,
+                )
+            }
+            return try {
+                val manager = if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    context.getSystemService(android.telephony.SmsManager::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.telephony.SmsManager.getDefault()
+                }
+                val parts = manager.divideMessage(body)
+                if (parts.size <= 1) {
+                    manager.sendTextMessage(recipientAddress, null, body, null, null)
+                } else {
+                    manager.sendMultipartTextMessage(recipientAddress, null, parts, null, null)
+                }
+                ToolResult.Success("SMS envoyé à $recipientAddress.")
+            } catch (e: SecurityException) {
+                ToolResult.PermissionRequired(
+                    "Android refuse l'envoi du SMS : autorise les SMS.",
+                    android.Manifest.permission.SEND_SMS,
+                )
+            } catch (e: Exception) {
+                ToolResult.Failure("Je n'ai pas pu envoyer ce SMS.", e.message)
+            }
         }
     }
 

@@ -88,13 +88,14 @@ class ContactTargetTest {
     }
 
     @Test
-    fun `contact a plusieurs numeros - on demande lequel`() {
+    fun `contact a plusieurs numeros - le premier est pris par defaut`() {
+        // Choix demandé par l'utilisateur : Nexus ne fait plus trancher pour un
+        // contact qui possède plusieurs numéros, il prend le premier.
         val resolver = FakeContacts(
             ContactResolver.Match.MultipleNumbers("Papa", listOf("+221770000001", "+221770000002")),
         )
-        val outcome = ContactTarget.resolve("Papa", resolver) as ContactTarget.Outcome.Unusable
-        val message = (outcome.result as ToolResult.InvalidInput).message
-        assertTrue(message.contains("+221770000001"), message)
-        assertTrue(message.contains("+221770000002"), message)
+        val ready = ContactTarget.resolve("Papa", resolver) as ContactTarget.Outcome.Ready
+        assertEquals("+221770000001", ready.number)
+        assertEquals("Papa", ready.displayName)
     }
 }

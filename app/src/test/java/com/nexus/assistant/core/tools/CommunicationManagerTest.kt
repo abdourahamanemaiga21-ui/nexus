@@ -29,12 +29,19 @@ class CommunicationManagerTest {
         }
     }
 
-    /** SMS factice. */
+    /** SMS factice : envoi réel ET composeur, pour distinguer les deux chemins. */
     private class FakeSms : SmsLauncher {
         val composed = mutableListOf<Pair<String, String>>()
+        val sent = mutableListOf<Pair<String, String>>()
+
         override fun compose(recipientAddress: String, body: String): ToolResult {
             composed += recipientAddress to body
             return ToolResult.Success("J'ai préparé le SMS.")
+        }
+
+        override fun send(recipientAddress: String, body: String): ToolResult {
+            sent += recipientAddress to body
+            return ToolResult.Success("SMS envoyé à $recipientAddress.")
         }
     }
 

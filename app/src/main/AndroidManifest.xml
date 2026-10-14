@@ -31,9 +31,12 @@
         android:maxSdkVersion="28" />
 
     <!--
-        Phase H : ni CALL_PHONE ni SEND_SMS — les appels passent par ACTION_DIAL
-        et les SMS par le composeur système (l'utilisateur confirme toujours).
+        Appels et messages réellement exécutés par Nexus, une fois la catégorie
+        d'action autorisée par l'utilisateur (un seul accord, au premier essai).
+        Sans ces permissions, Nexus retombe sur le composeur pré-rempli.
     -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
 
     <!--
         Android 11+ (API 30) : visibilité des packages. Sans <queries>,

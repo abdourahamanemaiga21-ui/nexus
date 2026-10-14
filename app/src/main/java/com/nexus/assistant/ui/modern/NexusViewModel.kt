@@ -21,6 +21,7 @@ import com.nexus.assistant.android.AndroidActionExecutor
 import com.nexus.assistant.android.ConnectionStatus
 import com.nexus.assistant.android.NetworkStatusSource
 import com.nexus.assistant.core.ToolResult
+import com.nexus.assistant.core.agent.ActionCategory
 import com.nexus.assistant.core.agent.ActionDirectives
 import com.nexus.assistant.core.agent.AgentPlanParser
 import com.nexus.assistant.core.agent.AgentRunner
@@ -708,7 +709,7 @@ class NexusViewModel(
 
                 "call" -> if (arg.isBlank()) {
                     incomplete(if (fr) "Quel numéro dois-je appeler ?" else "Which number should I call?")
-                } else if (askConfirmation(if (fr) "Appeler $arg" else "Call $arg", fromVoice)) {
+                } else if (ensureAuthorized(ActionCategory.CALLS, if (fr) "Appeler $arg" else "Call $arg", fromVoice)) {
                     runTool(fromVoice) { executor?.call(arg) ?: toolUnavailable() }
                 } else {
                     cancelled(if (fr) "Appel" else "Call")
@@ -718,7 +719,7 @@ class NexusViewModel(
                     val body = directive.args.getOrNull(1)?.trim().orEmpty()
                     when {
                         arg.isBlank() -> incomplete(if (fr) "À quel numéro envoyer le SMS ?" else "Which number should I text?")
-                        askConfirmation(if (fr) "Écrire un SMS à $arg" else "Text $arg", fromVoice) ->
+                        ensureAuthorized(ActionCategory.MESSAGES, if (fr) "Écrire un SMS à $arg" else "Text $arg", fromVoice) ->
                             runTool(fromVoice) { executor?.sms(arg, body) ?: toolUnavailable() }
                         else -> cancelled(if (fr) "SMS" else "Text")
                     }
@@ -729,7 +730,7 @@ class NexusViewModel(
                     val body = directive.args.drop(2).joinToString(" | ").trim()
                     when {
                         arg.isBlank() -> incomplete(if (fr) "À quelle adresse envoyer l'e-mail ?" else "Which address should I email?")
-                        askConfirmation(if (fr) "Préparer un e-mail à $arg" else "Prepare an email to $arg", fromVoice) ->
+                        ensureAuthorized(ActionCategory.EMAIL, if (fr) "Préparer un e-mail à $arg" else "Prepare an email to $arg", fromVoice) ->
                             runTool(fromVoice) { executor?.email(arg, subject, body) ?: toolUnavailable() }
                         else -> cancelled(if (fr) "E-mail" else "Email")
                     }
@@ -742,7 +743,7 @@ class NexusViewModel(
                             if (fr) "Événement incomplet : dis-moi le titre et le moment (par exemple « demain à 15h »)."
                             else "Incomplete event: tell me the title and the time (for example “tomorrow at 3pm”).",
                         )
-                        askConfirmation(if (fr) "Ajouter « $arg » au calendrier" else "Add “$arg” to the calendar", fromVoice) ->
+                        ensureAuthorized(ActionCategory.CALENDAR, if (fr) "Ajouter « $arg » au calendrier" else "Add “$arg” to the calendar", fromVoice) ->
                             runTool(fromVoice) {
                                 executor?.calendarEvent(start, start + 3600_000L, arg) ?: toolUnavailable()
                             }
@@ -1218,6 +1219,7 @@ class NexusViewModel(
      * @return true si aucune action n'a échoué de manière annoncée
      */
     private fun applyActions(actions: List<ClientAction>, fromVoice: Boolean): Boolean {
+        val fr = store.snapshot.settings.locale == Locale.FR
         var allOk = true
         for (action in actions) {
             when (action) {
@@ -1247,18 +1249,56 @@ class NexusViewModel(
                 is ClientAction.Open -> executor?.open(action.url)
                 is ClientAction.Youtube -> executor?.open(action.url)
                 is ClientAction.Search -> executor?.open(action.url)
-                is ClientAction.Call -> allOk = reportAction(
-                    executor?.call(action.number) ?: toolUnavailable(),
-                    fromVoice,
-                ) && allOk
-                is ClientAction.Sms -> allOk = reportAction(
-                    executor?.sms(action.number, action.body) ?: toolUnavailable(),
-                    fromVoice,
-                ) && allOk
+                // Appels et messages : autorisation globale par catégorie
+                // (demandée une seule fois), puis exécution réelle.
+                is ClientAction.Call -> allOk = sensitiveAction(
+                    category = ActionCategory.CALLS,
+                    description = callDescription(action.number, fr),
+                    fromVoice = fromVoice,
+                ) {
+                    runTool(fromVoice) { executor?.call(action.number) ?: toolUnavailable() }
+                } && allOk
+                is ClientAction.Sms -> allOk = sensitiveAction(
+                    category = ActionCategory.MESSAGES,
+                    description = messageDescription(action.number, fr),
+                    fromVoice = fromVoice,
+                ) {
+                    runTool(fromVoice) { executor?.sms(action.number, action.body) ?: toolUnavailable() }
+                } && allOk
             }
         }
         return allOk
     }
+
+    /**
+     * Action sensible depuis le chemin local : exécutée tout de suite si sa
+     * catégorie est déjà autorisée (aucune attente), sinon l'autorisation est
+     * demandée une seule fois dans une coroutine, puis l'action part.
+     *
+     * @return true si l'action a été lancée immédiatement ; false quand la
+     * phrase optimiste ne doit pas être affichée d'avance.
+     */
+    private fun sensitiveAction(
+        category: ActionCategory,
+        description: String,
+        fromVoice: Boolean,
+        run: () -> Unit,
+    ): Boolean {
+        if (isCategoryApproved(category)) {
+            run()
+            return true
+        }
+        viewModelScope.launch {
+            if (ensureAuthorized(category, description, fromVoice)) run()
+        }
+        return false
+    }
+
+    private fun callDescription(target: String, fr: Boolean): String =
+        if (fr) "Appeler $target" else "Call $target"
+
+    private fun messageDescription(target: String, fr: Boolean): String =
+        if (fr) "Écrire à $target" else "Text $target"
 
     /** true si le résultat est annoncé comme réussi (ou silencieux), false si un échec a été dit. */
     private fun reportAction(result: ToolResult, fromVoice: Boolean): Boolean {
@@ -1376,6 +1416,31 @@ class NexusViewModel(
      * Sans réponse au bout du délai, l'action est annulée, jamais suspendue
      * sans fin.
      */
+    /** Une catégorie d'action sensible a-t-elle déjà son autorisation globale ? */
+    private fun isCategoryApproved(category: ActionCategory): Boolean =
+        category.id in store.snapshot.settings.approvedCategories
+
+    /**
+     * Autorisation globale par catégorie : demandée UNE SEULE FOIS, au premier
+     * essai (appel, message, e-mail, calendrier). Ensuite, toutes les actions
+     * de cette catégorie s'exécutent directement, jusqu'au bout — plus de
+     * confirmation à chaque fois, et aucune liste à gérer dans les réglages.
+     */
+    private suspend fun ensureAuthorized(
+        category: ActionCategory,
+        description: String,
+        fromVoice: Boolean,
+    ): Boolean {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        if (isCategoryApproved(category)) return true
+        val accepted = askConfirmation("$description. ${category.request(fr)}", fromVoice)
+        if (accepted) {
+            patchSettings { it.copy(approvedCategories = it.approvedCategories + category.id) }
+            addAssistant(category.approved(fr), fromVoice = false)
+        }
+        return accepted
+    }
+
     private suspend fun askConfirmation(description: String, fromVoice: Boolean = false): Boolean {
         val fr = store.snapshot.settings.locale == Locale.FR
         // fromVoice = true pour ne pas doubler la lecture : l'annonce est

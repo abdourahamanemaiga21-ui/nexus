@@ -52,9 +52,11 @@ object ContactTarget {
             is ContactResolver.Match.Ambiguous -> Outcome.Unusable(
                 ToolResult.InvalidInput(ContactMessages.ambiguous(cleaned, match.candidates)),
             )
-            is ContactResolver.Match.MultipleNumbers -> Outcome.Unusable(
-                ToolResult.InvalidInput(ContactMessages.multipleNumbers(match.displayName, match.numbers)),
-            )
+            // Plusieurs numéros pour un même contact : Nexus prend le premier
+            // (numéro par défaut du carnet), sans faire trancher l'utilisateur.
+            is ContactResolver.Match.MultipleNumbers -> match.numbers.firstOrNull()
+                ?.let { Outcome.Ready(it, match.displayName) }
+                ?: Outcome.Unusable(ToolResult.NotFound(ContactMessages.NONE))
             ContactResolver.Match.None -> Outcome.Unusable(
                 ToolResult.NotFound("${ContactMessages.NONE} Dis-moi le numéro à utiliser."),
             )
