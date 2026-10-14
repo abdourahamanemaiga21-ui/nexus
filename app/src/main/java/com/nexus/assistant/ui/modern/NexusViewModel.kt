@@ -27,6 +27,7 @@ import com.nexus.assistant.core.agent.AgentRunner
 import com.nexus.assistant.core.agent.AiDirective
 import com.nexus.assistant.core.agent.ConfirmationGate
 import com.nexus.assistant.core.tools.ActionParsers
+import com.nexus.assistant.core.tools.PermissionMessages
 import com.nexus.assistant.core.local.ChatLine
 import com.nexus.assistant.core.local.ClientAction
 import com.nexus.assistant.core.local.CoreState
@@ -98,6 +99,12 @@ class NexusViewModel(
          * franchement et proposer de les autoriser.
          */
         val notificationsBlocked: Boolean = false,
+        /**
+         * Autorisation Android manquante signalée par un outil (par exemple
+         * READ_CONTACTS pour « appelle Maman »). La bannière propose de la
+         * demander pour de vrai, au lieu de renvoyer l'utilisateur aux réglages.
+         */
+        val pendingPermission: String? = null,
         /** Sélecteur « STYLE DE L'ORBE » superposé (appui long + réglages). */
         val orbPicker: Boolean = false,
         /** Messages écrits mais pas encore traités (Nexus occupé ou IA en panne). */
@@ -156,6 +163,9 @@ class NexusViewModel(
 
     /** L'utilisateur demande à autoriser les notifications (bannière de confirmation). */
     var onRequestNotificationPermission: (() -> Unit)? = null
+
+    /** Déclenche le dialogue système pour une autorisation manquante. */
+    var onRequestPermission: ((String) -> Unit)? = null
     var onAssistantService: ((Boolean) -> Unit)? = null
     var onWakeWordService: ((Boolean) -> Unit)? = null
     var onShareChat: (() -> Unit)? = null
@@ -779,8 +789,20 @@ class NexusViewModel(
     private fun runTool(fromVoice: Boolean, block: () -> ToolResult) {
         setCore(CoreState.EXECUTING)
         val result = try { block() } catch (_: Exception) { toolUnavailable() }
-        addAssistant(toolMessage(result), fromVoice)
+        announceResult(result, fromVoice)
         setCore(CoreState.IDLE)
+    }
+
+    /**
+     * Affiche le résultat réel d'un outil. Une autorisation Android manquante
+     * est en plus proposée dans une bannière ([pendingPermission]) : un refus
+     * du système n'est pas une impasse, il se demande et s'explique.
+     */
+    private fun announceResult(result: ToolResult, fromVoice: Boolean) {
+        addAssistant(toolMessage(result), fromVoice)
+        if (result is ToolResult.PermissionRequired) {
+            _ui.update { it.copy(pendingPermission = result.permission) }
+        }
     }
 
     private fun runWeather(location: String, fromVoice: Boolean) {
@@ -1249,7 +1271,7 @@ class NexusViewModel(
     /** true si le résultat est annoncé comme réussi (ou silencieux), false si un échec a été dit. */
     private fun reportAction(result: ToolResult, fromVoice: Boolean): Boolean {
         if (result is ToolResult.Success) return true
-        addAssistant(toolMessage(result), fromVoice)
+        announceResult(result, fromVoice)
         return false
     }
 
@@ -1328,6 +1350,32 @@ class NexusViewModel(
 
     /** Autorisation des notifications demandée depuis la bannière de confirmation. */
     fun requestNotifications() = onRequestNotificationPermission?.invoke()
+
+    /** Bannière « autorisation » : l'utilisateur lance le vrai dialogue système. */
+    fun requestPermission() {
+        val permission = _ui.value.pendingPermission ?: return
+        onRequestPermission?.invoke(permission)
+    }
+
+    /**
+     * Résultat du dialogue système : Nexus dit franchement ce que cela change
+     * (accord → l'utilisateur redemande l'action ; refus → l'alternative).
+     */
+    fun onPermissionResult(granted: Boolean) {
+        val permission = _ui.value.pendingPermission ?: return
+        val fr = store.snapshot.settings.locale == Locale.FR
+        _ui.update { it.copy(pendingPermission = null) }
+        addAssistant(
+            if (granted) PermissionMessages.granted(fr)
+            else PermissionMessages.denied(permission, fr),
+            fromVoice = false,
+        )
+    }
+
+    /** L'utilisateur ferme la bannière d'autorisation sans répondre. */
+    fun dismissPermission() {
+        _ui.update { it.copy(pendingPermission = null) }
+    }
 
     /**
      * Demande une confirmation réellement visible : le message l'annonce, une

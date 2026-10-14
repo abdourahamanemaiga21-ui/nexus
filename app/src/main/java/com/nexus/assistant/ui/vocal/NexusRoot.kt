@@ -99,6 +99,17 @@ fun NexusRoot(viewModel: NexusViewModel) {
             )
         }
 
+        // Autorisation Android manquante (contacts par nom…) : proposée
+        // par-dessus tous les onglets, jamais une impasse silencieuse.
+        ui.pendingPermission?.let { permission ->
+            PermissionOverlay(
+                permission = permission,
+                french = ui.settings.locale == Locale.FR,
+                onAllow = { viewModel.requestPermission() },
+                onDismiss = { viewModel.dismissPermission() },
+            )
+        }
+
         // Sélecteur « STYLE DE L'ORBE » : au-dessus de tout (appui long
         // sur l'orbe ou réglages), refermé par sélection ou ✕.
         if (ui.orbPicker) {

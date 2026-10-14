@@ -117,6 +117,12 @@ class MainActivity : ComponentActivity() {
     private val askNotif =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    /** Autorisation Android manquante (contacts par nom…) : vrai dialogue système. */
+    private val askPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onPermissionResult(granted)
+        }
+
     /**
      * Nexus au premier plan : le service de mot-clé libère le micro pour que
      * la session vocale de l'application puisse écouter sans compétition.
@@ -183,6 +189,28 @@ class MainActivity : ComponentActivity() {
                 startActivity(
                     android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+            }
+        }
+
+        // Autorisation Android manquante signalée par un outil (contacts par
+        // nom…) : la bannière déclenche le vrai dialogue système. Android ne
+        // réaffiche plus la demande après un refus définitif → réglages de
+        // l'application, pour ne jamais laisser l'utilisateur sans issue.
+        viewModel.onRequestPermission = { permission ->
+            val prefs = getSharedPreferences(PREFS_PERMS, MODE_PRIVATE)
+            val askedKey = "asked_$permission"
+            when {
+                !prefs.getBoolean(askedKey, false) -> {
+                    prefs.edit().putBoolean(askedKey, true).apply()
+                    askPermission.launch(permission)
+                }
+                shouldShowRequestPermissionRationale(permission) -> askPermission.launch(permission)
+                else -> startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:$packageName"),
+                    ),
                 )
             }
         }

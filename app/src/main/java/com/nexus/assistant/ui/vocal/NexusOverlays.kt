@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.nexus.assistant.ui.modern.NexusDesign
 import com.nexus.assistant.core.local.MemoryFact
+import com.nexus.assistant.core.tools.PermissionMessages
 import com.nexus.assistant.ui.modern.CommandsPanel
 import com.nexus.assistant.ui.modern.MemoryPanel
 import com.nexus.assistant.ui.modern.NexusViewModel
@@ -133,6 +134,79 @@ fun ConfirmationOverlay(
                     Text(
                         if (french) "Annuler" else "Cancel",
                         fontSize = 14.sp,
+                        color = NexusDesign.Fog,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Bannière d'autorisation Android manquante (par exemple les contacts pour
+ * « appelle Maman »). Affichée par-dessus tous les onglets : elle explique
+ * pourquoi, déclenche le vrai dialogue système, et laisse toujours une porte
+ * de sortie (« Plus tard »). Un refus n'est pas une impasse silencieuse.
+ */
+@Composable
+fun PermissionOverlay(
+    permission: String,
+    french: Boolean,
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 24.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(NexusDesign.Panel, NexusDesign.ShapePanel)
+                .border(1.dp, NexusDesign.NexusRing, NexusDesign.ShapePanel)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                if (french) "AUTORISATION" else "PERMISSION",
+                style = NexusDesign.SectionStyle,
+                color = NexusDesign.NexusBright,
+            )
+            Text(
+                PermissionMessages.explain(permission, french),
+                fontSize = 13.sp,
+                color = NexusDesign.Fg,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(NexusDesign.Nexus.copy(alpha = 0.22f), NexusDesign.ShapeSmall)
+                        .border(1.dp, NexusDesign.NexusRing, NexusDesign.ShapeSmall)
+                        .clickable(onClick = onAllow)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        PermissionMessages.allowLabel(permission, french),
+                        fontSize = 13.sp,
+                        color = NexusDesign.NexusBright,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(NexusDesign.Raised, NexusDesign.ShapeSmall)
+                        .border(1.dp, NexusDesign.HairlineStrong, NexusDesign.ShapeSmall)
+                        .clickable(onClick = onDismiss)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (french) "Plus tard" else "Later",
+                        fontSize = 13.sp,
                         color = NexusDesign.Fog,
                     )
                 }
