@@ -1,5 +1,6 @@
 package com.nexus.assistant.voice
 
+import com.nexus.assistant.core.local.VoiceSessionMode
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
@@ -28,6 +29,8 @@ class VoiceSession(
      * [NoBargeInMonitor] = pas d'interruption vocale (appareil sans micro).
      */
     private val bargeIn: BargeInMonitor = NoBargeInMonitor,
+    /** Horloge injectable : les tests pilotent le temps frame par frame. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
     /**
@@ -64,6 +67,23 @@ class VoiceSession(
 
     /** true entre FinalResult et l'émission de la réponse (protège de la double écoute). */
     private var processing: Boolean = false
+
+    /**
+     * Fin de tour détectée localement (« silence intelligent ») : l'écoute se
+     * conclut toute seule dès que l'utilisateur se tait, sans bouton à toucher.
+     * Le seuil de silence dépend du mode (vif en appel continu).
+     */
+    private var endDetector: SpeechEndDetector = SpeechEndDetector.forMode(VoiceSessionMode.SMART_SILENCE)
+
+    /** true quand la fin du tour a été demandée sur silence (voir [onVoiceEvent]). */
+    private var turnEndPending: Boolean = false
+
+    /** Texte partiel au moment de la demande de fin : jamais perdu. */
+    private var pendingPartial: String = ""
+
+    /** Mode d'écoute courant, déduit de l'état réel de la conversation. */
+    private val sessionMode: VoiceSessionMode
+        get() = if (_conversation.value) VoiceSessionMode.CONTINUOUS_CALL else VoiceSessionMode.SMART_SILENCE
 
     init {
         // Fin de lecture routée par le système d'événements (une seule place
@@ -163,6 +183,9 @@ class VoiceSession(
         tts.stop()
         processing = false
         silentTurns = 0
+        turnEndPending = false
+        pendingPartial = ""
+        endDetector.reset()
         _partial.value = ""
         _level.value = 0f
         _state.value = VoiceState.IDLE
@@ -185,6 +208,13 @@ class VoiceSession(
         when (event) {
             is VoiceEvent.ListeningStarted -> {
                 _error.value = null
+                // Nouveau tour : le détecteur de fin repart de zéro, dans le
+                // mode réellement en cours (silence intelligent ou appel
+                // continu : le silence toléré n'est pas le même).
+                endDetector = SpeechEndDetector.forMode(sessionMode)
+                endDetector.start(clock())
+                turnEndPending = false
+                pendingPartial = ""
                 if (!processing) _state.value = VoiceState.LISTENING
             }
 
@@ -195,6 +225,9 @@ class VoiceSession(
             is VoiceEvent.FinalResult -> {
                 _partial.value = ""
                 _level.value = 0f
+                endDetector.reset()
+                turnEndPending = false
+                pendingPartial = ""
                 val text = event.text.trim()
                 if (text.isEmpty()) {
                     // Silence ou reconnaissance vide : pas de message fantôme.
@@ -203,48 +236,13 @@ class VoiceSession(
                     onSilentTurn()
                     return
                 }
-                silentTurns = 0
-                processing = true
-                _state.value = VoiceState.THINKING
-                // Chemin unique : le texte reconnu entre dans la conversation
-                // commune exactement comme une frappe clavier.
-                bridge.submit(text) { success ->
-                    processing = false
-                    if (success) {
-                        val spoken = bridge.lastAssistantText
-                        if (spoken != null) {
-                            _state.value = VoiceState.SPEAKING
-                            tts.speak(spoken)
-                            // Si le TTS est indisponible, on ne reste pas en SPEAKING.
-                            if (!tts.isSpeaking()) {
-                                _state.value = VoiceState.IDLE
-                                onSpeakingEnded()
-                            } else {
-                                startBargeIn()
-                            }
-                        } else {
-                            _state.value = VoiceState.IDLE
-                            onSpeakingEnded()
-                        }
-                    } else {
-                        // Échec IA (réseau, quota...) : message déjà affiché
-                        // dans la conversation par le ChatViewModel.
-                        _state.value = VoiceState.ERROR
-                        _error.value = bridge.lastError ?: "Une erreur est survenue. Réessaie."
-                        _state.value = VoiceState.IDLE
-                        // En conversation continue, on prévient en plus que la
-                        // boucle s'arrête (sans effacer l'erreur réelle).
-                        if (_conversation.value) {
-                            endConversation(
-                                "${_error.value} Conversation en pause : touche le micro pour reprendre.",
-                            )
-                        }
-                    }
-                }
+                submitTurn(text)
             }
 
             is VoiceEvent.SttError -> {
                 processing = false
+                turnEndPending = false
+                pendingPartial = ""
                 if (event.noSpeech) {
                     // Personne n'a parlé : en conversation continue on réécoute
                     // une fois, puis on rend la main (jamais de boucle d'écoute).
@@ -258,6 +256,12 @@ class VoiceSession(
             }
 
             is VoiceEvent.ListeningStopped -> {
+                // Le micro vient d'être libéré : plus aucun niveau à mesurer.
+                // Le tour en cours (s'il a été conclu sur silence) reste en
+                // attente : c'est la fenêtre de grâce qui le règle, avec le
+                // texte partiel déjà mis de côté — la parole entendue ne se
+                // perd pas si le moteur ne rend jamais de résultat final.
+                endDetector.reset()
                 _partial.value = ""
                 _level.value = 0f
                 if (_state.value == VoiceState.LISTENING) _state.value = VoiceState.IDLE
@@ -283,11 +287,93 @@ class VoiceSession(
             }
 
             is VoiceEvent.RmsLevel -> {
+                val level = event.level.coerceIn(0f, 1f)
                 // Volume micro : uniquement pendant l'écoute, remis à zéro ensuite.
-                _level.value = if (_state.value == VoiceState.LISTENING) {
-                    event.level.coerceIn(0f, 1f)
+                val listening = _state.value == VoiceState.LISTENING
+                _level.value = if (listening) level else 0f
+
+                // Silence intelligent : l'utilisateur s'est tu → on demande au
+                // moteur de conclure le tour (résultat final) au lieu de laisser
+                // le micro ouvert. Le texte déjà entendu est gardé de côté : si
+                // le moteur ne rend rien, il partira quand même.
+                if (listening && !turnEndPending && endDetector.update(level, clock())) {
+                    concludeTurnOnSilence()
+                }
+            }
+        }
+    }
+
+    /**
+     * Silence intelligent : l'utilisateur a fini de parler.
+     *
+     * On demande d'abord au moteur de reconnaissance de conclure (il rend alors
+     * un résultat final propre : c'est le chemin normal). S'il reste muet — le
+     * cas qui laissait auparavant le micro ouvert pour toujours, l'orbe tournant
+     * dans le vide — la session conclut elle-même après une courte fenêtre de
+     * grâce : le texte partiel déjà entendu est envoyé, sinon le tour silencieux
+     * est traité comme tel (une relance en appel continu, puis la main rendue).
+     */
+    private fun concludeTurnOnSilence() {
+        turnEndPending = true
+        pendingPartial = _partial.value.trim()
+        speechEngine.stopListening()
+        if (!turnEndPending) return // le moteur a déjà conclu (résultat final reçu)
+        scope.launch {
+            kotlinx.coroutines.delay(CONCLUDE_GRACE_MS)
+            if (!turnEndPending || processing) return@launch
+            turnEndPending = false
+            val text = pendingPartial
+            pendingPartial = ""
+            if (_state.value == VoiceState.LISTENING) _state.value = VoiceState.IDLE
+            if (text.isNotEmpty()) {
+                submitTurn(text)
+            } else {
+                _error.value = "Je n'ai rien entendu."
+                onSilentTurn()
+            }
+        }
+    }
+
+    /**
+     * Envoie un tour reconnu au cerveau — chemin unique, exactement celui d'une
+     * frappe au clavier. Utilisé par le résultat final du moteur STT comme par
+     * le silence intelligent (texte partiel déjà entendu).
+     */
+    private fun submitTurn(text: String) {
+        if (processing) return
+        silentTurns = 0
+        processing = true
+        _state.value = VoiceState.THINKING
+        bridge.submit(text) { success ->
+            processing = false
+            if (success) {
+                val spoken = bridge.lastAssistantText
+                if (spoken != null) {
+                    _state.value = VoiceState.SPEAKING
+                    tts.speak(spoken)
+                    // Si le TTS est indisponible, on ne reste pas en SPEAKING.
+                    if (!tts.isSpeaking()) {
+                        _state.value = VoiceState.IDLE
+                        onSpeakingEnded()
+                    } else {
+                        startBargeIn()
+                    }
                 } else {
-                    0f
+                    _state.value = VoiceState.IDLE
+                    onSpeakingEnded()
+                }
+            } else {
+                // Échec IA (réseau, quota...) : message déjà affiché dans la
+                // conversation par le ChatViewModel.
+                _state.value = VoiceState.ERROR
+                _error.value = bridge.lastError ?: "Une erreur est survenue. Réessaie."
+                _state.value = VoiceState.IDLE
+                // En conversation continue, on prévient en plus que la boucle
+                // s'arrête (sans effacer l'erreur réelle).
+                if (_conversation.value) {
+                    endConversation(
+                        "${_error.value} Conversation en pause : touche le micro pour reprendre.",
+                    )
                 }
             }
         }
@@ -361,6 +447,13 @@ class VoiceSession(
     private companion object {
         /** Petite pause avant de réécouter : évite de couper la fin du souffle. */
         const val CONVERSATION_PAUSE_MS = 350L
+
+        /**
+         * Fenêtre de grâce après une conclusion sur silence : le résultat final
+         * du moteur arrive normalement en quelques dizaines de millisecondes ;
+         * au-delà, la session conclut elle-même avec ce qu'elle a entendu.
+         */
+        const val CONCLUDE_GRACE_MS = 900L
 
         /** Tours silencieux tolérés avant de sortir de la conversation continue. */
         const val MAX_SILENT_TURNS = 2

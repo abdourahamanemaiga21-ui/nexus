@@ -24,6 +24,7 @@ import com.nexus.assistant.core.local.CoreState
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.ui.modern.NexusViewModel
 import com.nexus.assistant.ui.modern.PhotoAttach
+import com.nexus.assistant.ui.orb.OrbPalettes
 import com.nexus.assistant.ui.orb.OrbStage
 import com.nexus.assistant.voice.VoiceState
 
@@ -104,6 +105,10 @@ fun VocalScreen(
                 onTap = { startMic() },
                 onLongPress = onOpenOrbPicker,
                 modifier = Modifier.size(side),
+                // Couleur choisie par l'utilisateur, teintée par l'état réel
+                // (écoute / réflexion / parole / action / panne) si activé.
+                palette = OrbPalettes.at(ui.settings.orbTheme),
+                dynamic = ui.settings.orbDynamic,
             )
         }
 
@@ -113,7 +118,9 @@ fun VocalScreen(
             continuousActive = conversationActive,
             listening = listening,
             onStop = { viewModel.stopAll() },
-            onToggleContinuous = { viewModel.toggleVoiceConversation() },
+            // Bascule entre les deux modes vocaux : appel continu (micro ouvert)
+            // ou silence intelligent (une question, une réponse).
+            onToggleContinuous = { viewModel.toggleVoiceSession() },
             onPushToTalk = { startMic() },
         )
 

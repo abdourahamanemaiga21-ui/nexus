@@ -115,11 +115,14 @@ fun NexusRoot(viewModel: NexusViewModel) {
         if (ui.orbPicker) {
             OrbStylePicker(
                 selected = ui.settings.orbStyle,
+                theme = ui.settings.orbTheme,
+                dynamic = ui.settings.orbDynamic,
                 french = ui.settings.locale == Locale.FR,
-                onSelect = {
-                    viewModel.setOrbStyle(it)
-                    viewModel.setOrbPicker(false)
-                },
+                // Le style et la couleur s'appliquent tout de suite, le panneau
+                // reste ouvert : on voit le résultat sur l'aperçu vivant.
+                onSelect = { viewModel.setOrbStyle(it) },
+                onTheme = { viewModel.setOrbTheme(it) },
+                onToggleDynamic = { viewModel.setOrbDynamic(!ui.settings.orbDynamic) },
                 onClose = { viewModel.setOrbPicker(false) },
             )
         }

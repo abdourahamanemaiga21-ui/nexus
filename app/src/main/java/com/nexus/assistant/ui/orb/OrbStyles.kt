@@ -10,7 +10,8 @@ import kotlin.math.sqrt
  * est la valeur persistée `settings.orbStyle` (restaurée au démarrage par
  * NexusStore) et l'id d'un style est toujours sa position dans [all].
  *
- * Styles 0→11 : Halo (rendu signature) puis les onze styles de la Phase 4.
+ * Styles 0→14 : Halo (rendu signature), les onze styles de la Phase 4
+ * (0→11) puis Éclat, Spirale et Prisme (12→14).
  */
 data class OrbStyle(
     val id: Int,
@@ -637,12 +638,140 @@ object OrbStyles {
         },
     )
 
+    /* ---------------------------------------------------------------------- */
+    /* Style 12 — Éclat : noyau lumineux et huit rayons en rotation.           */
+    /* ---------------------------------------------------------------------- */
+
+    private val eclat = OrbStyle(
+        id = 12,
+        nameFr = "Éclat",
+        nameEn = "Flare",
+        draw = { e ->
+            val p = ArrayList<OrbPrimitive>(16)
+            val flare = 0.5f + 0.5f * e.wave(cycles = 1.6f)
+
+            p += OrbPrimitive.Glow(
+                x = 0f, y = 0f, r = 1.30f * e.breathe,
+                layer = OrbLayer.ACCENT,
+                alpha = 0.10f + e.glow * 0.20f + e.level * 0.15f,
+            )
+
+            // Rayons : leur longueur suit le battement, l'état et le micro.
+            val spinDeg = e.spin.toDeg() * 0.9f
+            repeat(8) { i ->
+                val a = (spinDeg + i * 45f) * DEG
+                val outer = 0.60f + 0.36f * flare * (0.6f + 0.4f * e.level)
+                p += OrbPrimitive.Line(
+                    x1 = cos(a) * 0.30f, y1 = sin(a) * 0.30f,
+                    x2 = cos(a) * outer, y2 = sin(a) * outer,
+                    width = 0.012f + 0.010f * flare,
+                    layer = if (i % 2 == 0) OrbLayer.ACCENT else OrbLayer.SALMON,
+                    alpha = 0.18f + e.glow * 0.42f,
+                )
+            }
+
+            // Noyau blanc : c'est ce style qui brille le plus.
+            p += OrbPrimitive.Disc(x = 0f, y = 0f, r = 0.34f * e.breathe, layer = OrbLayer.ACCENT, alpha = 0.55f + e.glow * 0.35f)
+            p += OrbPrimitive.Disc(x = 0f, y = 0f, r = 0.20f * e.breathe, layer = OrbLayer.WHITE, alpha = 0.30f + e.level * 0.45f)
+            p += OrbPrimitive.Disc(x = 0f, y = 0f, r = 0.09f, layer = OrbLayer.INK, alpha = 0.90f)
+            p
+        },
+    )
+
+    /* ---------------------------------------------------------------------- */
+    /* Style 13 — Spirale : deux bras de points qui s'enroulent.               */
+    /* ---------------------------------------------------------------------- */
+
+    private val spirale = OrbStyle(
+        id = 13,
+        nameFr = "Spirale",
+        nameEn = "Spiral",
+        draw = { e ->
+            val p = ArrayList<OrbPrimitive>(36)
+
+            p += OrbPrimitive.Glow(
+                x = 0f, y = 0f, r = 1.10f * e.breathe,
+                layer = OrbLayer.ACCENT,
+                alpha = 0.08f + e.glow * 0.14f + e.level * 0.10f,
+            )
+
+            repeat(2) { arm ->
+                repeat(16) { i ->
+                    val step = i / 15f
+                    val ang = (e.spin.toDeg() * 1.3f + arm * 180f + step * 320f) * DEG
+                    val r = (0.18f + 0.68f * step) * e.breathe
+                    p += OrbPrimitive.Disc(
+                        x = cos(ang) * r, y = sin(ang) * r,
+                        r = 0.010f + 0.024f * (1f - step),
+                        layer = if (i % 4 == 0) OrbLayer.SALMON else OrbLayer.ACCENT,
+                        alpha = (0.22f + e.glow * 0.45f) * (1f - 0.5f * step),
+                    )
+                }
+            }
+
+            p += OrbPrimitive.Disc(
+                x = 0f, y = 0f, r = 0.14f * e.breathe,
+                layer = OrbLayer.SALMON, alpha = 0.55f + e.level * 0.40f,
+            )
+            p
+        },
+    )
+
+    /* ---------------------------------------------------------------------- */
+    /* Style 14 — Prisme : deux triangles contrarotatifs et leurs sommets.     */
+    /* ---------------------------------------------------------------------- */
+
+    private val prisme = OrbStyle(
+        id = 14,
+        nameFr = "Prisme",
+        nameEn = "Prism",
+        draw = { e ->
+            val p = ArrayList<OrbPrimitive>(20)
+            val glow = 0.5f + 0.5f * e.wave(cycles = 0.9f)
+
+            p += OrbPrimitive.Glow(
+                x = 0f, y = 0f, r = 1.10f * e.breathe,
+                layer = OrbLayer.ACCENT,
+                alpha = 0.08f + e.glow * 0.16f + e.level * 0.12f,
+            )
+
+            repeat(2) { tri ->
+                val dir = if (tri == 0) 1f else -1f
+                val r = (0.78f - tri * 0.22f) * e.breathe
+                val offset = e.spin.toDeg() * dir * 0.8f + tri * 60f
+                val pts = (0 until 3).map { i ->
+                    val a = (offset + i * 120f) * DEG
+                    Pair(cos(a) * r, sin(a) * r)
+                }
+                pts.indices.forEach { i ->
+                    val a = pts[i]
+                    val b = pts[(i + 1) % pts.size]
+                    p += OrbPrimitive.Line(
+                        x1 = a.first, y1 = a.second, x2 = b.first, y2 = b.second,
+                        width = 0.010f + 0.006f * glow,
+                        layer = if (tri == 0) OrbLayer.ACCENT else OrbLayer.SALMON,
+                        alpha = 0.30f + e.glow * 0.35f,
+                    )
+                }
+                // Sommets lumineux : la géométrie se lit comme un cristal taillé.
+                pts.forEach { v ->
+                    p += OrbPrimitive.Disc(
+                        x = v.first, y = v.second, r = 0.018f,
+                        layer = OrbLayer.WHITE, alpha = 0.22f + e.level * 0.35f,
+                    )
+                }
+            }
+            p
+        },
+    )
+
     /** Styles disponibles, indexés de 0 à [lastIndex] (bornent settings.orbStyle). */
     val all: List<OrbStyle> = listOf(
         halo, particules, anneau, minimal,
         nebuleuse, constellation, cristal,
         vortex, pulsar, reseau,
         aurore, satellites,
+        eclat, spirale, prisme,
     )
 
     val lastIndex: Int get() = all.lastIndex

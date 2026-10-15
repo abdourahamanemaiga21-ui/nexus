@@ -144,8 +144,14 @@ data class OrbEnv(
 
 private const val TWO_PI = 6.2831853f
 
+/** Deux pi (les styles raisonnent en tours comme en radians). */
+private const val DEG = 0.017453292f
+
 /** Conversion radians → degrés (les styles émettent des arcs en degrés). */
 fun Float.toDeg(): Float = (this * 57.2957795f)
+
+/** Conversion degrés → radians (calculs de positions polaires). */
+fun Float.toRad(): Float = this * DEG
 
 /* -------------------------------------------------------------------------- */
 /* Renderer                                                                    */
@@ -175,18 +181,19 @@ object OrbRenderer {
             CoreState.ERROR -> 0.5f
         }
 
-        // Rotation nettement plus franche ; la voix accélère encore le mouvement.
+        // Rotation franche : l'orbe ne doit jamais sembler posé. La voix et le
+        // micro accélèrent encore le mouvement.
         val baseSpeed = when (state) {
-            CoreState.THINKING, CoreState.EXECUTING -> 2.6f
-            CoreState.LISTENING -> 1.7f
-            CoreState.SPEAKING -> 1.3f
-            else -> 0.6f
+            CoreState.THINKING, CoreState.EXECUTING -> 4.2f
+            CoreState.LISTENING -> 2.8f
+            CoreState.SPEAKING -> 2.1f
+            else -> 1.2f
         }
-        val speed = baseSpeed * (1f + measured * 0.7f)
+        val speed = baseSpeed * (1f + measured * 0.9f)
 
         // Respiration : plus ample, et portée par le micro pendant l'écoute.
-        val beat = if (active) 4.8f else 2.6f
-        val breathe = 1f + 0.055f * sin(t * beat) + measured * 0.16f
+        val beat = if (active) 6.2f else 3.4f
+        val breathe = 1f + 0.075f * sin(t * beat) + measured * 0.20f
 
         // Vivacité : l'orbe ne doit jamais sembler figé. Quand aucune mesure
         // micro n'est disponible (au repos, en réflexion, ou pendant la
@@ -195,10 +202,10 @@ object OrbRenderer {
         // Pendant l'écoute en revanche, seul le niveau réel compte : silence
         // de l'utilisateur = orbe calme.
         val lifePulse = when (state) {
-            CoreState.SPEAKING -> 0.42f + 0.50f * abs(sin(t * 6.3f)) * (0.65f + 0.35f * abs(sin(t * 1.7f)))
-            CoreState.THINKING, CoreState.EXECUTING -> 0.22f + 0.30f * (0.5f + 0.5f * sin(t * 2.4f))
-            CoreState.IDLE -> 0.12f + 0.20f * (0.5f + 0.5f * sin(t * 1.4f))
-            CoreState.ERROR -> 0.08f
+            CoreState.SPEAKING -> 0.48f + 0.52f * abs(sin(t * 7.6f)) * (0.60f + 0.40f * abs(sin(t * 2.1f)))
+            CoreState.THINKING, CoreState.EXECUTING -> 0.28f + 0.34f * (0.5f + 0.5f * sin(t * 2.8f))
+            CoreState.IDLE -> 0.16f + 0.24f * (0.5f + 0.5f * sin(t * 1.7f))
+            CoreState.ERROR -> 0.12f
             CoreState.LISTENING -> measured
         }
         val level = maxOf(measured, lifePulse).coerceIn(0f, 1f)
@@ -212,6 +219,100 @@ object OrbRenderer {
             state = state,
             active = active,
         )
-        return OrbStyles.at(style).draw(env)
+        // Le style donne la forme, l'état réel donne la signature : la même
+        // scène d'état est ajoutée à tous les styles, donc l'orbe dit toujours
+        // ce que Nexus fait en ce moment, quel que soit le style choisi.
+        return OrbStyles.at(style).draw(env) + stateOverlay(env)
+    }
+
+    /**
+     * Primitives propres à l'état réel, ajoutées par-dessus le style.
+     * [OrbEnv.state] est l'état du Core, [OrbEnv.spin] / [OrbEnv.t] animent le
+     * motif et [OrbEnv.level] module son intensité.
+     */
+    internal fun stateOverlay(e: OrbEnv): List<OrbPrimitive> {
+        val p = ArrayList<OrbPrimitive>(12)
+        when (e.state) {
+            // Écoute : trois ondes concentriques qui partent du cœur ; la plus
+            // lumineuse suit la voix réelle, un silence laisse l'orbe calme.
+            CoreState.LISTENING -> repeat(3) { i ->
+                val phase = (e.t * (0.85f + 0.25f * i) + i * 0.33f) % 1f
+                p += OrbPrimitive.Arc(
+                    x = 0f, y = 0f,
+                    r = 0.34f + 0.72f * phase,
+                    width = 0.010f + 0.006f * (1f - phase),
+                    layer = OrbLayer.ACCENT,
+                    alpha = (0.30f + 0.45f * e.level) * (1f - phase),
+                    startAngle = 0f, sweep = 360f,
+                )
+            }
+
+            // Réflexion : huit secteurs qui tournent, avec une tête vive :
+            // l'utilisateur voit que Nexus cherche au lieu de deviner.
+            CoreState.THINKING -> {
+                val head = (e.t * 6f).toInt().mod(8)
+                repeat(8) { i ->
+                    val lead = i == head
+                    p += OrbPrimitive.Arc(
+                        x = 0f, y = 0f, r = 0.90f,
+                        width = if (lead) 0.022f else 0.013f,
+                        layer = OrbLayer.ACCENT,
+                        alpha = if (lead) 0.85f else 0.28f + 0.22f * e.glow,
+                        startAngle = e.spin.toDeg() * 1.6f + i * 45f, sweep = 26f,
+                    )
+                }
+            }
+
+            // Exécution : deux arcs contrarotatifs au bord, l'action est lancée.
+            CoreState.EXECUTING -> {
+                val spinDeg = e.spin.toDeg()
+                p += OrbPrimitive.Arc(
+                    x = 0f, y = 0f, r = 0.88f, width = 0.020f,
+                    layer = OrbLayer.ACCENT, alpha = 0.50f + 0.35f * e.level,
+                    startAngle = spinDeg * 1.5f, sweep = 110f,
+                )
+                p += OrbPrimitive.Arc(
+                    x = 0f, y = 0f, r = 0.88f, width = 0.020f,
+                    layer = OrbLayer.SALMON, alpha = 0.50f + 0.35f * e.level,
+                    startAngle = -spinDeg * 1.5f + 180f, sweep = 110f,
+                )
+            }
+
+            // Parole : couronne de douze points qui ondule comme une voix.
+            CoreState.SPEAKING -> repeat(12) { i ->
+                val ang = (i * 30f + e.spin.toDeg() * 0.8f).toRad()
+                val wobble = 0.5f + 0.5f * sin(e.t * 5.2f + i * 0.7f)
+                val r = 0.72f + 0.10f * wobble
+                p += OrbPrimitive.Disc(
+                    x = cos(ang) * r, y = sin(ang) * r,
+                    r = 0.016f + 0.012f * wobble,
+                    layer = if (i % 3 == 0) OrbLayer.SALMON else OrbLayer.ACCENT,
+                    alpha = 0.25f + 0.60f * wobble * e.level.coerceAtLeast(0.45f),
+                )
+            }
+
+            // Panne : deux anneaux rouges et un halo qui bat, impossible à rater.
+            CoreState.ERROR -> {
+                val beat = abs(sin(e.t * 2.2f))
+                p += OrbPrimitive.Arc(
+                    x = 0f, y = 0f, r = 0.92f, width = 0.016f,
+                    layer = OrbLayer.DANGER, alpha = 0.55f,
+                    startAngle = 0f, sweep = 360f,
+                )
+                p += OrbPrimitive.Arc(
+                    x = 0f, y = 0f, r = 0.70f, width = 0.030f,
+                    layer = OrbLayer.DANGER, alpha = 0.30f + 0.40f * beat,
+                    startAngle = 0f, sweep = 360f,
+                )
+                p += OrbPrimitive.Glow(
+                    x = 0f, y = 0f, r = 0.55f,
+                    layer = OrbLayer.DANGER, alpha = 0.10f + 0.12f * beat,
+                )
+            }
+
+            // Repos : aucun décor d'état, le style choisi parle seul.
+            CoreState.IDLE -> Unit
+        }
+        return p
     }
 }

@@ -44,14 +44,34 @@ class NexusStore(private val kv: KeyValueStore) {
         private set
 
     private fun load(): StoreSnapshot = try {
-        kv.read(KEY)?.let { json.decodeFromString(StoreSnapshot.serializer(), it) }
-            ?: StoreSnapshot()
+        kv.read(KEY)?.let { raw ->
+            migrate(json.decodeFromString(StoreSnapshot.serializer(), raw))
+        } ?: StoreSnapshot()
     } catch (_: Exception) {
         StoreSnapshot()
     }
 
-    private fun persist() {
-        kv.write(KEY, json.encodeToString(StoreSnapshot.serializer(), snapshot))
+    /**
+     * Migration des réglages enregistrés par une version antérieure :
+     * l'ancien interrupteur « conversation continue » (true) devient le mode
+     * APPEL CONTINU, puis le champ binaire est remis à faux pour de bon.
+     * Aucun réglage utilisateur n'est perdu, aucune donnée n'est inventée.
+     */
+    private fun migrate(loaded: StoreSnapshot): StoreSnapshot {
+        val settings = loaded.settings
+        if (!settings.voiceConversation) return loaded
+        val migrated = loaded.copy(
+            settings = settings.copy(
+                voiceSession = VoiceSessionMode.CONTINUOUS_CALL,
+                voiceConversation = false,
+            ),
+        )
+        persist(migrated)
+        return migrated
+    }
+
+    private fun persist(value: StoreSnapshot = snapshot) {
+        kv.write(KEY, json.encodeToString(StoreSnapshot.serializer(), value))
     }
 
     // --- Réglages -------------------------------------------------------------

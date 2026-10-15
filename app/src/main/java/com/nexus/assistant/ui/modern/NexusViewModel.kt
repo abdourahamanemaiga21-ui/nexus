@@ -40,9 +40,11 @@ import com.nexus.assistant.core.local.NexusSettings
 import com.nexus.assistant.core.local.NexusStore
 import com.nexus.assistant.core.local.Personality
 import com.nexus.assistant.core.local.VoiceMode
+import com.nexus.assistant.core.local.VoiceSessionMode
 import com.nexus.assistant.core.local.WeatherClient
 import com.nexus.assistant.core.local.chipLabel
 import com.nexus.assistant.core.vision.ScreenGateway
+import com.nexus.assistant.ui.orb.OrbPalettes
 import com.nexus.assistant.ui.orb.OrbStyles
 import com.nexus.assistant.ui.vocal.AiHealth
 import com.nexus.assistant.voice.SpeechEngine
@@ -309,20 +311,28 @@ class NexusViewModel(
     }
 
     /**
-     * Conversation vocale continue (comme un appel) : le réglage est mémorisé,
-     * et si la voix est disponible on démarre immédiatement l'écoute.
+     * Mode d'écoute vocale : silence intelligent (une question, une réponse) ou
+     * appel continu (le micro reste ouvert). Le réglage est mémorisé, et si la
+     * voix est disponible on démarre immédiatement l'écoute dans ce mode.
      */
-    fun setVoiceConversation(on: Boolean) {
-        patchSettings { it.copy(voiceConversation = on) }
-        if (on) {
-            runCatching { voice?.startConversation() }
-        } else {
-            runCatching { voice?.stopConversation() }
+    fun setVoiceSession(mode: VoiceSessionMode) {
+        patchSettings { it.copy(voiceSession = mode) }
+        when (mode) {
+            VoiceSessionMode.CONTINUOUS_CALL -> runCatching { voice?.startConversation() }
+            VoiceSessionMode.SMART_SILENCE -> runCatching { voice?.stopConversation() }
         }
     }
 
-    /** Bascule la conversation continue depuis l'écran vocal. */
-    fun toggleVoiceConversation() = setVoiceConversation(!store.snapshot.settings.voiceConversation)
+    /** Bascule entre les deux modes vocaux depuis l'écran vocal. */
+    fun toggleVoiceSession(): VoiceSessionMode {
+        val next = if (store.snapshot.settings.voiceSession == VoiceSessionMode.CONTINUOUS_CALL) {
+            VoiceSessionMode.SMART_SILENCE
+        } else {
+            VoiceSessionMode.CONTINUOUS_CALL
+        }
+        setVoiceSession(next)
+        return next
+    }
 
     /** Basculement intelligent en ligne/hors ligne. */
     fun setSmartOffline(on: Boolean) = patchSettings { it.copy(smartOffline = on) }
@@ -388,12 +398,12 @@ class NexusViewModel(
      * indicateur d'occupation. Branché sur le bouton STOP de l'écran vocal.
      */
     /**
-     * Démarre l'entrée vocale selon le réglage : conversation continue (le
-     * micro reste ouvert) ou écoute ponctuelle (appui sur le micro).
+     * Démarre l'entrée vocale dans le mode choisi : appel continu (le micro
+     * reste ouvert) ou silence intelligent (une question, une réponse).
      */
     fun startVoiceInput(): Boolean =
         try {
-            if (store.snapshot.settings.voiceConversation) {
+            if (store.snapshot.settings.voiceSession == VoiceSessionMode.CONTINUOUS_CALL) {
                 voice?.startConversation() ?: false
             } else {
                 voice?.startListening() ?: false
@@ -413,10 +423,11 @@ class NexusViewModel(
         _ui.update { it.copy(busy = false, core = CoreState.IDLE, pending = 0) }
     }
 
-    /** Personnalisation de l'orbe : style (registre ui/orb) + teinte. */
+    /** Personnalisation de l'orbe : style (registre ui/orb) + teinte + mode dynamique. */
     fun setOrbStyle(style: Int) =
         patchSettings { it.copy(orbStyle = style.coerceIn(0, OrbStyles.lastIndex)) }
-    fun setOrbTheme(theme: Int) = patchSettings { it.copy(orbTheme = theme.coerceIn(0, OrbTheme.list.size - 1)) }
+    fun setOrbTheme(theme: Int) = patchSettings { it.copy(orbTheme = theme.coerceIn(0, OrbPalettes.lastIndex)) }
+    fun setOrbDynamic(enabled: Boolean) = patchSettings { it.copy(orbDynamic = enabled) }
     fun clearChat() {
         store.clearMessages()
         _ui.update { it.copy(messages = emptyList()) }

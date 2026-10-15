@@ -14,23 +14,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.nexus.assistant.core.local.CoreState
+import com.nexus.assistant.ui.orb.OrbPalettes
 import com.nexus.assistant.ui.orb.OrbStyleSummary
 
 /**
- * Thèmes de l'orbe : 4 teintes, choisies dans les réglages.
+ * Thème de l'orbe : la teinte choisie dans les réglages.
  * [ring/heart] pilotent le dégradé, [particles] la couleur des étincelles.
+ *
+ * La liste est dérivée du registre du moteur d'orbes ([OrbPalettes]) : une
+ * seule source de couleurs pour les deux moteurs de rendu, et un index
+ * persisté (`settings.orbTheme`) identique partout.
  */
 data class OrbTheme(
     val name: String,
@@ -40,31 +42,36 @@ data class OrbTheme(
     val particles: Color,
 ) {
     companion object {
-        val list = listOf(
-            OrbTheme("Violet", NexusDesign.Nexus, NexusDesign.NexusBright, NexusDesign.NexusDeep, NexusDesign.NexusBright),
-            OrbTheme("Océan", Color(0xFF60A5FA), Color(0xFFBFDBFE), Color(0xFF1E3A8A), Color(0xFF93C5FD)),
-            OrbTheme("Émeraude", Color(0xFF34D399), Color(0xFFA7F3D0), Color(0xFF065F46), Color(0xFF6EE7B7)),
-            OrbTheme("Braise", Color(0xFFFB923C), Color(0xFFFED7AA), Color(0xFF7C2D12), Color(0xFFFDBA74)),
-        )
+        val list: List<OrbTheme> = OrbPalettes.list.map {
+            OrbTheme(
+                name = it.nameFr,
+                ring = Color(it.accent),
+                heart = Color(it.heart),
+                deep = Color(it.deep),
+                particles = Color(it.spark),
+            )
+        }
     }
 }
 
 /**
  * Réglages de l'orbe : la ligne style ouvre le sélecteur « STYLE DE L'ORBE »
- * (Phase 3, même panneau que l'appui long sur l'écran vocal), la teinte se
- * choisit directement. La sélection est persistée par NexusStore et
- * restaurée au démarrage.
+ * (même panneau que l'appui long sur l'écran vocal), les teintes se choisissent
+ * directement, et l'orbe dynamique fait suivre la couleur à l'état réel de
+ * Nexus. La sélection est persistée par NexusStore et restaurée au démarrage.
  */
 @Composable
 fun OrbStylePanel(
     style: Int,
     theme: Int,
+    dynamic: Boolean,
     french: Boolean,
     onOpenStyle: () -> Unit,
     onTheme: (Int) -> Unit,
+    onDynamic: (Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        androidx.compose.material3.Text(
+        Text(
             "Apparence de l'orbe",
             fontSize = 11.sp,
             color = NexusDesign.Dim,
@@ -92,22 +99,61 @@ fun OrbStylePanel(
                 )
             }
         }
-        // Teintes
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OrbTheme.list.forEachIndexed { i, t ->
-                val selected = theme == i
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .background(Brush.radialGradient(listOf(t.heart, t.deep)), CircleShape)
-                        .border(
-                            if (selected) 2.dp else 1.dp,
-                            if (selected) NexusDesign.Fg else NexusDesign.HairlineStrong,
-                            CircleShape,
-                        )
-                        .clickable { onTheme(i) },
+
+        // Teintes : huit pastilles, sur deux lignes de quatre.
+        Text(
+            if (french) "COULEUR DE L'ORBE" else "ORB COLOUR",
+            fontSize = 10.sp,
+            color = NexusDesign.Dim,
+        )
+        OrbTheme.list.chunked(4).forEach { rowThemes ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowThemes.forEach { t ->
+                    val index = OrbTheme.list.indexOf(t)
+                    val selected = theme == index
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(Brush.radialGradient(listOf(t.heart, t.deep)), CircleShape)
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) NexusDesign.Fg else NexusDesign.HairlineStrong,
+                                CircleShape,
+                            )
+                            .clickable { onTheme(index) },
+                    )
+                }
+            }
+        }
+        Text(
+            text = OrbPalettes.at(theme).name(french),
+            fontSize = 11.sp,
+            color = NexusDesign.Fog,
+        )
+
+        // Orbe dynamique : la couleur suit l'état réel (écoute, réflexion,
+        // parole, action, panne) au lieu de rester figée sur la teinte.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (french) "Orbe dynamique" else "Dynamic orb",
+                    fontSize = 13.sp,
+                    color = NexusDesign.Fg,
+                )
+                Text(
+                    if (french) "La couleur suit l'état réel : cyan en écoute, vert à l'exécution, rouge en panne"
+                    else "Colour follows the real state: cyan listening, green executing, red on failure",
+                    fontSize = 11.sp,
+                    color = NexusDesign.Dim,
                 )
             }
+            Switch(checked = dynamic, onCheckedChange = onDynamic)
         }
     }
 }

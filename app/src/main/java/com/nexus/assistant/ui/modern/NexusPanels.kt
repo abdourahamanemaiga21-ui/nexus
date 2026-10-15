@@ -38,6 +38,7 @@ import com.nexus.assistant.core.local.NoteItem
 import com.nexus.assistant.core.local.Personality
 import com.nexus.assistant.core.local.ReminderItem
 import com.nexus.assistant.core.local.VoiceMode
+import com.nexus.assistant.core.local.VoiceSessionMode
 import com.nexus.assistant.voice.TtsVoice
 
 /** En-tête commun des panneaux (zip : header + bouton fermer). */
@@ -132,8 +133,8 @@ fun SettingsPanel(
     onWakeWord: (Boolean) -> Unit,
     smartOffline: Boolean,
     onSmartOffline: (Boolean) -> Unit,
-    voiceConversation: Boolean,
-    onVoiceConversation: (Boolean) -> Unit,
+    voiceSession: VoiceSessionMode,
+    onVoiceSession: (VoiceSessionMode) -> Unit,
     voices: List<TtsVoice>,
     selectedVoice: String,
     onVoice: (String) -> Unit,
@@ -144,6 +145,8 @@ fun SettingsPanel(
     onOpenOrbStyle: () -> Unit,
     orbTheme: Int,
     onOrbTheme: (Int) -> Unit,
+    orbDynamic: Boolean,
+    onOrbDynamic: (Boolean) -> Unit,
     aiEngines: List<com.nexus.assistant.ai.AiEngineRegistry.Status>,
     aiEngineId: String,
     onSelectAiEngine: (String) -> Unit,
@@ -275,28 +278,37 @@ fun SettingsPanel(
                     Switch(checked = wakeWord, onCheckedChange = onWakeWord)
                 }
 
-                // Conversation vocale continue (comme un appel téléphonique).
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (locale == Locale.FR) "Conversation vocale continue" else "Hands-free voice conversation",
-                            fontSize = 13.sp,
-                            color = NexusDesign.Fg,
-                        )
-                        Text(
-                            if (locale == Locale.FR) "Le micro reste ouvert : parle à tout moment, Nexus se tait et écoute"
-                            else "Mic stays open: speak anytime, Nexus stops and listens",
-                            fontSize = 11.sp,
-                            color = NexusDesign.Dim,
-                        )
-                    }
-                    Switch(checked = voiceConversation, onCheckedChange = onVoiceConversation)
+                // Deux modes vocaux : silence intelligent ou appel continu.
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FieldLabel(if (locale == Locale.FR) "Mode vocal" else "Voice mode")
+                    Segment(
+                        value = voiceSession,
+                        options = listOf(
+                            VoiceSessionMode.SMART_SILENCE to
+                                (if (locale == Locale.FR) "Silence intelligent" else "Smart silence"),
+                            VoiceSessionMode.CONTINUOUS_CALL to
+                                (if (locale == Locale.FR) "Appel continu" else "Continuous call"),
+                        ),
+                        onChange = onVoiceSession,
+                    )
+                    Text(
+                        text = when (voiceSession) {
+                            VoiceSessionMode.SMART_SILENCE ->
+                                if (locale == Locale.FR) {
+                                    "Une question, une réponse : Nexus conclut tout seul dès que tu te tais, puis se tait."
+                                } else {
+                                    "One question, one answer: Nexus wraps up as soon as you stop talking."
+                                }
+                            VoiceSessionMode.CONTINUOUS_CALL ->
+                                if (locale == Locale.FR) {
+                                    "Le micro reste ouvert comme au téléphone : parle quand tu veux, Nexus se tait et écoute."
+                                } else {
+                                    "Mic stays open like a phone call: speak anytime, Nexus stops and listens."
+                                }
+                        },
+                        fontSize = 11.sp,
+                        color = NexusDesign.Dim,
+                    )
                 }
 
                 // Basculement intelligent en ligne/hors ligne.
@@ -365,9 +377,11 @@ fun SettingsPanel(
             OrbStylePanel(
                 style = orbStyle,
                 theme = orbTheme,
+                dynamic = orbDynamic,
                 french = locale == Locale.FR,
                 onOpenStyle = onOpenOrbStyle,
                 onTheme = onOrbTheme,
+                onDynamic = onOrbDynamic,
             )
 
             PanelAction(if (locale == Locale.FR) "💾 Sauvegarder la conversation (txt)" else "💾 Save conversation (txt)") { onSaveChat() }

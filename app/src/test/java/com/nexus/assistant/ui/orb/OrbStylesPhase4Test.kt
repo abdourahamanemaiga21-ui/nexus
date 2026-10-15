@@ -7,9 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase 4 — registre complet des styles d'orbe (0→11) : ids contigus,
- * scènes non vides pour tous les états, alphas bornés, géométrie finie et
- * déterminisme — 100 % JVM, sans Android.
+ * Phase 4 — registre complet des styles d'orbe : ids contigus (0→11 livrés en
+ * Phase 4, 12→14 ajoutés à la phase « orbes »), scènes non vides pour tous les
+ * états, alphas bornés, géométrie finie et déterminisme — 100 % JVM, sans
+ * Android.
  */
 class OrbStylesPhase4Test {
 
@@ -25,17 +26,24 @@ class OrbStylesPhase4Test {
     // --- Registre -------------------------------------------------------------
 
     @Test
-    fun registryHoldsTwelveStylesWithContiguousIds() {
-        assertEquals(12, OrbStyles.all.size)
+    fun registryHoldsFifteenStylesWithContiguousIds() {
+        assertEquals(15, OrbStyles.all.size)
         OrbStyles.all.forEachIndexed { index, style ->
             assertEquals("l'id doit être la position dans le registre", index, style.id)
         }
-        assertEquals(11, OrbStyles.lastIndex)
+        assertEquals(14, OrbStyles.lastIndex)
     }
 
     @Test
     fun phase4StylesFillIdsOneToEleven() {
         (1..11).forEach { id ->
+            assertTrue("style $id manquant", OrbStyles.all.any { it.id == id })
+        }
+    }
+
+    @Test
+    fun newStylesFillIdsTwelveToFourteen() {
+        (12..14).forEach { id ->
             assertTrue("style $id manquant", OrbStyles.all.any { it.id == id })
         }
     }

@@ -73,6 +73,7 @@ import com.nexus.assistant.core.local.ChatLine
 import com.nexus.assistant.core.local.CoreState
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.core.local.MemoryFact
+import com.nexus.assistant.ui.orb.OrbPalettes
 import com.nexus.assistant.ui.orb.OrbStage
 import com.nexus.assistant.ui.orb.OrbStylePicker
 import java.io.File
@@ -191,6 +192,8 @@ fun NexusScreen(
                     onPress = ::startMic,
                     onLongPress = { viewModel.setOrbPicker(true) },
                     style = ui.settings.orbStyle,
+                    palette = OrbPalettes.at(ui.settings.orbTheme),
+                    dynamic = ui.settings.orbDynamic,
                     audioLevel = if (listening) micLevel else 0f,
                     expand = ui.messages.isEmpty(),
                 )
@@ -276,8 +279,8 @@ fun NexusScreen(
                 onWakeWord = { viewModel.setWakeWord(it) },
                 smartOffline = ui.settings.smartOffline,
                 onSmartOffline = { viewModel.setSmartOffline(it) },
-                voiceConversation = ui.settings.voiceConversation,
-                onVoiceConversation = { viewModel.setVoiceConversation(it) },
+                voiceSession = ui.settings.voiceSession,
+                onVoiceSession = { viewModel.setVoiceSession(it) },
                 voices = rememberVoices(viewModel, ui.settings.ttsVoice),
                 selectedVoice = ui.settings.ttsVoice,
                 onVoice = { viewModel.setVoice(it) },
@@ -288,6 +291,8 @@ fun NexusScreen(
                 onOpenOrbStyle = { viewModel.setOrbPicker(true) },
                 orbTheme = ui.settings.orbTheme,
                 onOrbTheme = { viewModel.setOrbTheme(it) },
+                orbDynamic = ui.settings.orbDynamic,
+                onOrbDynamic = { viewModel.setOrbDynamic(it) },
                 aiEngines = viewModel.aiEngines(),
                 aiEngineId = ui.settings.aiProviderId,
                 onSelectAiEngine = { viewModel.setAiEngine(it) },
@@ -321,11 +326,12 @@ fun NexusScreen(
         if (ui.orbPicker) {
             OrbStylePicker(
                 selected = ui.settings.orbStyle,
+                theme = ui.settings.orbTheme,
+                dynamic = ui.settings.orbDynamic,
                 french = ui.settings.locale == Locale.FR,
-                onSelect = {
-                    viewModel.setOrbStyle(it)
-                    viewModel.setOrbPicker(false)
-                },
+                onSelect = { viewModel.setOrbStyle(it) },
+                onTheme = { viewModel.setOrbTheme(it) },
+                onToggleDynamic = { viewModel.setOrbDynamic(!ui.settings.orbDynamic) },
                 onClose = { viewModel.setOrbPicker(false) },
             )
         }
@@ -539,6 +545,9 @@ private fun OrbHero(
     onPress: () -> Unit,
     onLongPress: () -> Unit,
     style: Int,
+    /** Palette choisie (settings.orbTheme) + teinte selon l'état si dynamique. */
+    palette: com.nexus.assistant.ui.orb.OrbPalette,
+    dynamic: Boolean,
     audioLevel: Float,
     /** true tant que la conversation est vide : l'orbe occupe alors la vedette. */
     expand: Boolean,
@@ -570,6 +579,8 @@ private fun OrbHero(
                 onTap = onPress,
                 onLongPress = onLongPress,
                 modifier = Modifier.size(side),
+                palette = palette,
+                dynamic = dynamic,
             )
         }
         Spacer(Modifier.height(8.dp))

@@ -14,6 +14,20 @@ enum class Personality { PRECISE, FRIENDLY, CONCISE }
 @Serializable
 enum class VoiceMode { NEVER, VOICE, ALWAYS }
 
+/**
+ * Mode d'écoute vocale : les deux façons de parler à Nexus.
+ *
+ * [SMART_SILENCE] — silence intelligent : une question, une réponse. Nexus
+ *   écoute, comprend que tu as fini de parler dès que tu te tais et envoie
+ *   tout seul ; il ne rouvre pas le micro ensuite.
+ * [CONTINUOUS_CALL] — appel continu : le micro reste ouvert après chaque
+ *   réponse, comme au téléphone ; Nexus se tait dès que tu reprends la parole
+ *   (interruption) et la conversation se termine sur STOP ou après deux
+ *   silences.
+ */
+@Serializable
+enum class VoiceSessionMode { SMART_SILENCE, CONTINUOUS_CALL }
+
 /** États du Core (zip : CoreState). */
 enum class CoreState { IDLE, LISTENING, THINKING, SPEAKING, EXECUTING, ERROR }
 
@@ -54,7 +68,9 @@ sealed interface ClientAction {
 
     @Serializable
     data class Sms(val number: String, val url: String, val body: String? = null) : ClientAction
-}    /** Fait mémorisé durablement (zip : MemoryFact). */
+}
+
+/** Fait mémorisé durablement (zip : MemoryFact). */
 @Serializable
 data class MemoryFact(
     val id: String,
@@ -115,10 +131,15 @@ data class NexusSettings(
     /** Activation vocale : réveil par le mot-clé « Nexus » depuis n'importe quelle app. */
     val wakeWord: Boolean = false,
     /**
-     * Conversation vocale continue : le micro reste ouvert après chaque
-     * réponse (comme un appel), et la parole de l'utilisateur coupe la voix
-     * de Nexus. Désactivé par défaut : la conversation démarre quand
-     * l'utilisateur le demande (bouton du rond des ondes).
+     * Mode d'écoute vocale (deux modes : silence intelligent / appel continu).
+     * Mémorisé ; l'écran vocal démarre l'écoute dans le mode choisi.
+     */
+    val voiceSession: VoiceSessionMode = VoiceSessionMode.SMART_SILENCE,
+    /**
+     * Ancien réglage binaire « conversation continue », conservé UNIQUEMENT
+     * pour la migration : s'il était activé, [voiceSession] passe à
+     * [VoiceSessionMode.CONTINUOUS_CALL] au chargement (voir NexusStore.load),
+     * puis ce champ reste faux.
      */
     val voiceConversation: Boolean = false,
     /**
@@ -141,8 +162,15 @@ data class NexusSettings(
     val aiModels: Map<String, String> = emptyMap(),
     /** Style de l'orbe : index dans le registre ui/orb.OrbStyles (0 = halo). */
     val orbStyle: Int = 0,
-    /** Teinte de l'orbe (index dans OrbTheme.list). */
+    /** Teinte de l'orbe (index dans ui.orb.OrbPalettes.list). */
     val orbTheme: Int = 0,
+    /**
+     * Orbe dynamique : la couleur de l'orbe suit l'état réel de Nexus
+     * (cyan en écoute, violet en réflexion, saumon quand il parle, vert à
+     * l'exécution d'une action, rouge en panne). Activé par défaut ; désactivé,
+     * l'orbe garde la teinte choisie en toutes circonstances.
+     */
+    val orbDynamic: Boolean = true,
     /**
      * Catégories d'actions sensibles déjà autorisées globalement (identifiants
      * de core.agent.ActionCategory : "calls", "messages", "email",

@@ -23,7 +23,13 @@ import com.nexus.assistant.ui.modern.NexusDesign
  *
  * L'horloge est monotone (frame time de Compose) ; l'état et le niveau micro
  * entrent dans [OrbFrame] à chaque image. Le style vient du registre
- * [OrbStyles] (index persisté dans settings.orbStyle).
+ * [OrbStyles] (index persisté dans settings.orbStyle) et les couleurs du
+ * registre [OrbPalettes] (index persisté dans settings.orbTheme).
+ *
+ * Quand [dynamic] est vrai (réglage « orbe dynamique », activé par défaut),
+ * la palette est teintée par l'état RÉEL du Core : cyan en écoute, violet en
+ * réflexion, saumon quand Nexus parle, vert à l'exécution, rouge en panne. Le
+ * style garde la forme, la couleur raconte ce qui se passe.
  */
 @Composable
 fun OrbStage(
@@ -33,6 +39,8 @@ fun OrbStage(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
+    palette: OrbPalette = OrbPalettes.at(0),
+    dynamic: Boolean = true,
 ) {
     // Horloge monotone du moteur : aucune allocation par image.
     var timeMs by remember { mutableLongStateOf(0L) }
@@ -45,6 +53,10 @@ fun OrbStage(
             }
         }
     }
+
+    // Palette réellement affichée : teintée par l'état réel si l'orbe
+    // dynamique est activé (même calcul que le moteur, testable en JVM).
+    val colors = OrbPalettes.effective(palette, state, dynamic)
 
     Canvas(
         modifier = modifier.pointerInput(Unit) {
@@ -64,7 +76,7 @@ fun OrbStage(
         scene.forEach { primitive ->
             when (primitive) {
                 is OrbPrimitive.Glow -> {
-                    val color = primitive.layer.color()
+                    val color = primitive.layer.color(colors)
                     val c = Offset(center.x + primitive.x * radius, center.y + primitive.y * radius)
                     val r = primitive.r * radius
                     if (r > 0f) {
@@ -83,7 +95,7 @@ fun OrbStage(
                 is OrbPrimitive.Disc -> {
                     val c = Offset(center.x + primitive.x * radius, center.y + primitive.y * radius)
                     drawCircle(
-                        color = primitive.layer.color().copy(alpha = primitive.alpha.coerceIn(0f, 1f)),
+                        color = primitive.layer.color(colors).copy(alpha = primitive.alpha.coerceIn(0f, 1f)),
                         radius = (primitive.r * radius).coerceAtLeast(0f),
                         center = c,
                     )
@@ -92,7 +104,7 @@ fun OrbStage(
                 is OrbPrimitive.Arc -> {
                     val r = primitive.r * radius
                     drawArc(
-                        color = primitive.layer.color().copy(alpha = primitive.alpha.coerceIn(0f, 1f)),
+                        color = primitive.layer.color(colors).copy(alpha = primitive.alpha.coerceIn(0f, 1f)),
                         startAngle = primitive.startAngle,
                         sweepAngle = primitive.sweep,
                         useCenter = false,
@@ -104,7 +116,7 @@ fun OrbStage(
 
                 is OrbPrimitive.Line -> {
                     drawLine(
-                        color = primitive.layer.color().copy(alpha = primitive.alpha.coerceIn(0f, 1f)),
+                        color = primitive.layer.color(colors).copy(alpha = primitive.alpha.coerceIn(0f, 1f)),
                         start = Offset(center.x + primitive.x1 * radius, center.y + primitive.y1 * radius),
                         end = Offset(center.x + primitive.x2 * radius, center.y + primitive.y2 * radius),
                         strokeWidth = (primitive.width * radius).coerceAtLeast(0.5f),
@@ -115,11 +127,15 @@ fun OrbStage(
     }
 }
 
-/** Palette du moteur : les couches restent abstraites dans le renderer pur. */
-private fun OrbLayer.color(): Color = when (this) {
-    OrbLayer.ACCENT -> NexusDesign.Accent
-    OrbLayer.SALMON -> NexusDesign.Salmon
+/**
+ * Couleur d'une couche : la palette effective (celle du réglage, teintée par
+ * l'état réel si l'orbe dynamique est activé) fournit les accents ; le noir et
+ * le blanc restent fixes pour garder le contraste du cœur et des reflets.
+ */
+private fun OrbLayer.color(palette: OrbPalette): Color = when (this) {
+    OrbLayer.ACCENT -> Color(palette.accent)
+    OrbLayer.SALMON -> Color(palette.heart)
     OrbLayer.INK -> NexusDesign.Ink
     OrbLayer.WHITE -> Color.White
-    OrbLayer.DANGER -> NexusDesign.Danger
+    OrbLayer.DANGER -> Color(palette.danger)
 }
