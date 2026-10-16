@@ -1,5 +1,6 @@
 package com.nexus.assistant.ui.vocal
 
+import com.nexus.assistant.ai.AIError
 import com.nexus.assistant.android.ConnectionStatus
 
 /**
@@ -19,6 +20,41 @@ enum class ConnectionLevel { OFFLINE, RECONNECTING, READY }
  *                 erreur HTTP...) : les messages sont gardés et réessayés.
  */
 enum class AiHealth { UNKNOWN, OK, DEGRADED, FAILING }
+
+/**
+ * Cause RÉELLE du dernier échec IA, indépendante de l'état du câble réseau.
+ * C'est ce qui manquait pour ne plus confondre « le fournisseur IA a refusé »
+ * avec « Internet est coupé ».
+ *
+ *  - [NONE]        : pas de problème connu ;
+ *  - [NO_KEY]      : aucune clé enregistrée pour ce moteur ;
+ *  - [INVALID_KEY] : clé refusée (401/403) ;
+ *  - [QUOTA]       : limite d'utilisation atteinte (429) ;
+ *  - [MODEL]       : modèle inconnu / retiré par le service (404) ;
+ *  - [NETWORK]     : le service n'a pas été joignable (DNS, TLS, connexion) ;
+ *  - [SERVER]      : le service a répondu par une erreur (5xx/4xx) ;
+ *  - [TIMEOUT]     : aucune réponse dans le délai imparti ;
+ *  - [EMPTY]       : réponse 2xx sans contenu exploitable ;
+ *  - [OTHER]       : échec inattendu.
+ */
+enum class AiIssue { NONE, NO_KEY, INVALID_KEY, QUOTA, MODEL, NETWORK, SERVER, TIMEOUT, EMPTY, OTHER }
+
+/**
+ * Traduit une erreur IA typée en cause affichable. Fonction pure : c'est le
+ * seul endroit qui décide comment une panne IA est présentée à l'utilisateur.
+ */
+fun aiIssueOf(error: AIError?): AiIssue = when (error) {
+    null -> AiIssue.NONE
+    AIError.MISSING_KEY -> AiIssue.NO_KEY
+    AIError.AUTH -> AiIssue.INVALID_KEY
+    AIError.QUOTA -> AiIssue.QUOTA
+    AIError.MODEL_UNAVAILABLE, AIError.VISION_UNSUPPORTED -> AiIssue.MODEL
+    AIError.NO_NETWORK -> AiIssue.NETWORK
+    AIError.TIMEOUT -> AiIssue.TIMEOUT
+    AIError.HTTP -> AiIssue.SERVER
+    AIError.EMPTY_RESPONSE, AIError.INVALID_RESPONSE -> AiIssue.EMPTY
+    AIError.UNKNOWN -> AiIssue.OTHER
+}
 
 /**
  * Fusionne l'état réseau réel, la disponibilité du fournisseur IA et la santé
@@ -46,20 +82,47 @@ fun connectionLevel(
 }
 
 /**
- * Libellé court de la pastille, localisé FR/EN. Quand l'IA échoue ou n'a
- * répondu que par repli, le libellé le dit franchement (et rappelle que les
- * messages sont conservés) au lieu d'afficher un « Connecté » trompeur.
+ * Libellé court de la pastille, localisé FR/EN.
+ *
+ * Honnêteté (correction d'un faux état) : seul un réseau réellement absent est
+ * annoncé « Hors ligne ». Quand la connexion fonctionne mais que l'IA échoue,
+ * la pastille dit exactement POURQUOI — clé absente, clé invalide, quota
+ * dépassé, modèle retiré, service en erreur, délai dépassé — au lieu de
+ * laisser croire à une coupure Internet.
+ *
+ * [network] est donc un paramètre OBLIGATOIRE : c'est lui, et lui seul, qui
+ * autorise le mot « hors ligne ».
+ *
+ * Fonction pure, testée en JVM.
  */
 fun connectionLabel(
+    network: ConnectionStatus,
     level: ConnectionLevel,
     french: Boolean,
     aiHealth: AiHealth = AiHealth.UNKNOWN,
+    issue: AiIssue = AiIssue.NONE,
 ): String = when {
-    aiHealth == AiHealth.FAILING ->
-        if (french) "IA hors ligne — messages gardés" else "AI offline — messages kept"
+    // 1. Le réseau est vraiment coupé : là seulement, « hors ligne » est vrai.
+    network == ConnectionStatus.OFFLINE -> if (french) "Hors ligne" else "Offline"
+    network == ConnectionStatus.CONNECTING -> if (french) "Connexion en cours" else "Connecting"
+
+    // 2. La connexion existe : on nomme la panne IA réelle, sans l'imputer
+    //    à Internet. Un problème de configuration d'abord (il se corrige).
+    issue == AiIssue.NO_KEY -> if (french) "Clé IA requise — messages gardés" else "API key needed — messages kept"
+    issue == AiIssue.INVALID_KEY -> if (french) "Clé IA invalide — messages gardés" else "Invalid API key — messages kept"
+    issue == AiIssue.QUOTA -> if (french) "Quota IA dépassé — messages gardés" else "AI quota exceeded — messages kept"
+    issue == AiIssue.MODEL ->
+        if (french) "Modèle IA indisponible — messages gardés" else "AI model unavailable — messages kept"
+
+    // 3. Panne du service IA (réseau du fournisseur, 5xx, délai) : « IA
+    //    indisponible », jamais « hors ligne ». Le niveau OFFLINE est inclus
+    //    ici car réseau déjà validé plus haut : il ne peut signifier que
+    //    « l'IA échoue alors que la connexion, elle, fonctionne ».
+    aiHealth == AiHealth.FAILING || level == ConnectionLevel.OFFLINE ->
+        if (french) "IA indisponible — messages gardés" else "AI unavailable — messages kept"
+
     level == ConnectionLevel.RECONNECTING && aiHealth == AiHealth.DEGRADED ->
         if (french) "IA instable (repli) — réessais possibles" else "AI unstable (fallback) — retries possible"
-    level == ConnectionLevel.OFFLINE -> if (french) "Hors ligne" else "Offline"
     level == ConnectionLevel.RECONNECTING -> if (french) "Reconnexion" else "Reconnecting"
     else -> if (french) "Connecté" else "Connected"
 }

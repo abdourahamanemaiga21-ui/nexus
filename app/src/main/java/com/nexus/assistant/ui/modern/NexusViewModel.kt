@@ -13,9 +13,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nexus.assistant.ai.AIError
 import com.nexus.assistant.ai.AIOrchestrator
 import com.nexus.assistant.ai.AIRequest
 import com.nexus.assistant.ai.AiResult
+import com.nexus.assistant.ai.AiEngineRegistry
+import com.nexus.assistant.ai.ProbeState
 import com.nexus.assistant.ai.prompts.NexusPrompts
 import com.nexus.assistant.android.AndroidActionExecutor
 import com.nexus.assistant.android.ConnectionStatus
@@ -47,6 +50,8 @@ import com.nexus.assistant.core.vision.ScreenGateway
 import com.nexus.assistant.ui.orb.OrbPalettes
 import com.nexus.assistant.ui.orb.OrbStyles
 import com.nexus.assistant.ui.vocal.AiHealth
+import com.nexus.assistant.ui.vocal.AiIssue
+import com.nexus.assistant.ui.vocal.aiIssueOf
 import com.nexus.assistant.voice.SpeechEngine
 import com.nexus.assistant.voice.TTSManager
 import com.nexus.assistant.voice.VoiceChatBridge
@@ -71,7 +76,7 @@ class NexusViewModel(
     private var ai: AIOrchestrator,
     private val store: NexusStore,
     /** Catalogue des moteurs IA (clés, modèles, chaîne) — null en tests. */
-    private val engines: com.nexus.assistant.ai.AiEngineRegistry? = null,
+    private val engines: AiEngineRegistry? = null,
     private val executor: AndroidActionExecutor? = null,
     private val screen: ScreenGateway? = null,
     tts: TTSManager? = null,
@@ -145,6 +150,23 @@ class NexusViewModel(
      */
     private val _aiHealth = MutableStateFlow(AiHealth.UNKNOWN)
     val aiHealth: StateFlow<AiHealth> = _aiHealth.asStateFlow()
+
+    /**
+     * Cause précise du dernier échec IA (clé absente/invalide, quota, modèle
+     * retiré, service en erreur, délai). Elle permet à la pastille de dire
+     * POURQUOI l'IA ne répond pas au lieu d'annoncer un « hors ligne » faux
+     * alors que la connexion Internet fonctionne.
+     */
+    private val _aiIssue = MutableStateFlow(AiIssue.NONE)
+    val aiIssue: StateFlow<AiIssue> = _aiIssue.asStateFlow()
+
+    /**
+     * Résultat du dernier test de clé/modèle lancé depuis les réglages, par
+     * moteur. Un test est un VRAI appel au fournisseur : il dit si la clé est
+     * valide, quel modèle a réellement répondu, ou pourquoi ça échoue.
+     */
+    private val _aiTests = MutableStateFlow<Map<String, ProbeState>>(emptyMap())
+    val aiTests: StateFlow<Map<String, ProbeState>> = _aiTests.asStateFlow()
 
     var onFeedback: ((String) -> Unit)? = null
     var onTimerExpired: ((String) -> Unit)? = null
@@ -352,7 +374,7 @@ class NexusViewModel(
     // --- Moteurs IA (Phase 10) ----------------------------------------------
 
     /** Catalogue et état réel des moteurs (clé présente ou non). */
-    fun aiEngines(): List<com.nexus.assistant.ai.AiEngineRegistry.Status> =
+    fun aiEngines(): List<AiEngineRegistry.Status> =
         engines?.status(store.snapshot.settings.aiModels).orEmpty()
 
     /** Choisit le moteur principal : la chaîne est reconstruite aussitôt. */
@@ -391,6 +413,65 @@ class NexusViewModel(
         val s = store.snapshot.settings
         ai = registry.orchestrator(primaryId = s.aiProviderId, overrides = s.aiModels)
         _aiHealth.value = AiHealth.UNKNOWN
+        _aiIssue.value = AiIssue.NONE
+    }
+
+    /**
+     * Enregistre l'issue RÉELLE d'un appel IA : cause précise + santé
+     * constatée. Point unique de vérité, pour que l'écran vocal et les
+     * réglages ne racontent jamais deux versions différentes du même échec.
+     */
+    private fun recordAiOutcome(result: AiResult) {
+        when (result) {
+            is AiResult.Success -> {
+                _aiHealth.value = if (result.reply.usedFallback) AiHealth.DEGRADED else AiHealth.OK
+                _aiIssue.value = AiIssue.NONE
+            }
+            is AiResult.Failure -> {
+                _aiIssue.value = aiIssueOf(result.error)
+                // Clé absente ou refusée : rien ne se répare en réessayant,
+                // c'est à l'utilisateur d'agir — santé « inconnue » (orange),
+                // pas « panne » (rouge).
+                _aiHealth.value = if (
+                    result.error == AIError.MISSING_KEY || result.error == AIError.AUTH
+                ) {
+                    AiHealth.UNKNOWN
+                } else {
+                    AiHealth.FAILING
+                }
+            }
+        }
+    }
+
+    // --- Test réel d'une clé / d'un modèle -----------------------------------
+
+    /**
+     * Teste un moteur pour de vrai (un appel réseau minimal) et publie son
+     * résultat dans [aiTests]. L'utilisateur voit donc l'état réel de sa clé
+     * et le modèle qui a effectivement répondu, au lieu de le supposer.
+     */
+    fun testAiEngine(engineId: String) {
+        val registry = engines ?: return
+        _aiTests.update { it + (engineId to ProbeState.Running) }
+        viewModelScope.launch {
+            val state: ProbeState.Done = try {
+                val probe = registry.probe(engineId, store.snapshot.settings.aiModels)
+                ProbeState.Done(ok = probe.ok, model = probe.model, error = probe.error)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ProbeState.Done(ok = false, model = null, error = AIError.UNKNOWN)
+            }
+            _aiTests.update { it + (engineId to state) }
+            // Un test réussi remet la pastille au vert ; un test raté n'est pas
+            // oublié, il devient la cause affichée sur l'écran vocal.
+            if (state.ok) {
+                if (_aiHealth.value != AiHealth.DEGRADED) _aiHealth.value = AiHealth.OK
+                _aiIssue.value = AiIssue.NONE
+            } else {
+                _aiIssue.value = aiIssueOf(state.error)
+            }
+        }
     }
 
     /**
@@ -855,11 +936,11 @@ class NexusViewModel(
                 imageBase64 = imageBase64,
                 imageMime = if (imageBase64 != null) "image/jpeg" else null,
             )
-            val result = try { ai.complete(request) } catch (e: CancellationException) { throw e } catch (_: Exception) { AiResult.failure(com.nexus.assistant.ai.AIError.UNKNOWN, "nexus") }
+            val result = try { ai.complete(request) } catch (e: CancellationException) { throw e } catch (_: Exception) { AiResult.failure(AIError.UNKNOWN, "nexus") }
+            // Cause précise + santé réelle (repli = réponse servie ailleurs).
+            recordAiOutcome(result)
             when (result) {
                 is AiResult.Success -> {
-                    // Santé réelle : repli = réponse servie par un autre modèle.
-                    _aiHealth.value = if (result.reply.usedFallback) AiHealth.DEGRADED else AiHealth.OK
                     // Marqueurs d'action de l'IA (« [ACTION:open_app|WhatsApp] ») :
                     // retirés du texte affiché, puis réellement exécutés.
                     val (reply, directives) = ActionDirectives.parse(result.reply.text)
@@ -882,9 +963,8 @@ class NexusViewModel(
                     drainOutbox()
                 }
                 is AiResult.Failure -> {
-                    val fb = result.error == com.nexus.assistant.ai.AIError.MISSING_KEY || result.error == com.nexus.assistant.ai.AIError.AUTH
+                    val fb = result.error == AIError.MISSING_KEY || result.error == AIError.AUTH
                     if (fb) {
-                        _aiHealth.value = AiHealth.UNKNOWN
                         addAssistant(
                             if (store.snapshot.settings.locale == Locale.FR)
                                 "Ajoute ta clé API dans Réglages pour l'IA en ligne. En attendant, je réponds en local : heure, minuteur, rappels, apps, calcul."
@@ -893,7 +973,6 @@ class NexusViewModel(
                         )
                     } else {
                         // Panne passagère : on garde le message et on le dit franchement.
-                        _aiHealth.value = AiHealth.FAILING
                         keepForRetry(turn, fromVoice)
                     }
                 }
@@ -1031,12 +1110,9 @@ class NexusViewModel(
                     ),
                 )
                 val result = try { ai.complete(request) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                when (result) {
-                    is AiResult.Success ->
-                        _aiHealth.value = if (result.reply.usedFallback) AiHealth.DEGRADED else AiHealth.OK
-                    is AiResult.Failure -> _aiHealth.value = AiHealth.FAILING
-                    null -> Unit
-                }
+                // Même vérité que le tour normal : une clé absente dans le mode
+                // agent n'est pas une « panne IA ».
+                result?.let { recordAiOutcome(it) }
                 val plan = (result as? AiResult.Success)?.let { AgentPlanParser.parse(it.reply.text) }
                 when {
                     plan == null -> {

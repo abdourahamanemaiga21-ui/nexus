@@ -91,12 +91,19 @@ class OpenAiCompatProvider(
                     return@withContext AiResult.failure(AIError.UNKNOWN, id)
                 }
 
-                last = mapHttp(wire)
+                last = mapHttp(wire, model)
                 if (last is AiResult.Failure && isModelRejection(wire)) continue
                 if (last is AiResult.Success) workingModel = model
                 return@withContext last
             }
-            last
+            // Tous les modèles candidats ont été refusés par le service :
+            // ce n'est ni la clé ni le réseau, c'est le modèle. Le dire
+            // précisément (au lieu d'un « erreur HTTP » muet).
+            if (last is AiResult.Failure && last.error == AIError.HTTP) {
+                AiResult.failure(AIError.MODEL_UNAVAILABLE, id)
+            } else {
+                last
+            }
         }
     }
 
@@ -154,12 +161,19 @@ class OpenAiCompatProvider(
         return parts
     }
 
-    /** Traduit une réponse HTTP brute en résultat typé. */
-    internal fun mapHttp(wire: HttpWire): AiResult = when {
+    /**
+     * Traduit une réponse HTTP brute en résultat typé. [model] est le modèle
+     * réellement demandé : il est reporté dans la réponse pour qu'un test de
+     * clé puisse dire quel modèle a effectivement répondu.
+     */
+    internal fun mapHttp(wire: HttpWire, model: String? = null): AiResult = when {
         wire.code == 429 -> AiResult.failure(AIError.QUOTA, id)
         wire.code == 401 || wire.code == 403 -> AiResult.failure(AIError.AUTH, id)
+        // 404 : le modèle demandé n'existe pas pour cette clé (la clé, elle,
+        // est acceptée) — erreur de modèle, pas d'authentification.
+        wire.code == 404 -> AiResult.failure(AIError.MODEL_UNAVAILABLE, id)
         wire.code !in 200..299 -> AiResult.failure(AIError.HTTP, id)
-        else -> parseSuccess(wire.body)
+        else -> parseSuccess(wire.body, model)
     }
 
     /**
@@ -186,7 +200,7 @@ class OpenAiCompatProvider(
     }
 
     /** Extrait le texte du premier choix ; distingue vide / invalide / erreur. */
-    internal fun parseSuccess(raw: String): AiResult {
+    internal fun parseSuccess(raw: String, model: String? = null): AiResult {
         val parsed = try {
             OpenAiJson.json.decodeFromString(OpenAiResponse.serializer(), raw)
         } catch (e: SerializationException) {
@@ -206,7 +220,7 @@ class OpenAiCompatProvider(
         return if (text.isEmpty()) {
             AiResult.failure(AIError.EMPTY_RESPONSE, id)
         } else {
-            AiResult.success(AIReply(text = text, provider = id))
+            AiResult.success(AIReply(text = text, provider = id, model = model))
         }
     }
 

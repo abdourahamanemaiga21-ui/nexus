@@ -113,6 +113,10 @@ class GeminiProvider(
     internal fun mapHttp(wire: HttpWire): AiResult = when {
         wire.code == 429 -> AiResult.failure(AIError.QUOTA, id)
         wire.code == 401 || wire.code == 403 -> AiResult.failure(AIError.AUTH, id)
+        // 404 = modèle inconnu pour cette clé : la clé est bonne, le modèle
+        // non. Le dire précisément évite de renvoyer l'utilisateur vérifier
+        // une clé qui n'a rien de cassé.
+        wire.code == 404 -> AiResult.failure(AIError.MODEL_UNAVAILABLE, id)
         wire.code !in 200..299 -> AiResult.failure(AIError.HTTP, id)
         else -> parseSuccess(wire.body)
     }
@@ -142,7 +146,7 @@ class GeminiProvider(
         return if (text.isEmpty()) {
             AiResult.failure(AIError.EMPTY_RESPONSE, id)
         } else {
-            AiResult.success(AIReply(text = text, provider = id))
+            AiResult.success(AIReply(text = text, provider = id, model = model))
         }
     }
 

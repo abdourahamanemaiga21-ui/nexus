@@ -28,6 +28,13 @@ data class AIReply(
     val text: String,
     val provider: String,
     val usedFallback: Boolean = false,
+    /**
+     * Modèle qui a RÉELLEMENT répondu, quand le fournisseur le sait. Un
+     * service qui a basculé sur son deuxième modèle candidat (le premier
+     * ayant été retiré) le dit ici, au lieu de laisser croire que c'est le
+     * modèle demandé qui a répondu. null = non communiqué.
+     */
+    val model: String? = null,
 )
 
 /**
@@ -52,6 +59,13 @@ enum class AIError(val isFallbackCandidate: Boolean, val userMessage: String) {
 
     /** 401/403 : clé refusée par le service. */
     AUTH(false, "Clé IA refusée. Vérifie ta clé dans les réglages de Nexus."),
+
+    /**
+     * 404 / modèle retiré par le service, ou modèle demandé inexistant pour
+     * cette clé. Distinct de [AUTH] : la clé est bonne, le modèle ne l'est
+     * pas — l'utilisateur doit choisir un autre modèle dans les réglages.
+     */
+    MODEL_UNAVAILABLE(true, "Ce modèle n'existe pas ou n'est plus proposé par le service. Choisis-en un autre dans les réglages."),
 
     /** Réponse 2xx sans contenu exploitable. */
     EMPTY_RESPONSE(true, "L'IA n'a rien renvoyé. Reformule ou réessaie."),

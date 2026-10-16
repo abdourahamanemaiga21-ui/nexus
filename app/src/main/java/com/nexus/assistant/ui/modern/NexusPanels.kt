@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nexus.assistant.ai.AiEngineRegistry
+import com.nexus.assistant.ai.ProbeState
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.core.local.MemoryFact
 import com.nexus.assistant.core.local.NoteItem
@@ -39,6 +41,8 @@ import com.nexus.assistant.core.local.Personality
 import com.nexus.assistant.core.local.ReminderItem
 import com.nexus.assistant.core.local.VoiceMode
 import com.nexus.assistant.core.local.VoiceSessionMode
+import com.nexus.assistant.ui.vocal.AiIssue
+import com.nexus.assistant.ui.vocal.aiIssueOf
 import com.nexus.assistant.voice.TtsVoice
 
 /** En-tête commun des panneaux (zip : header + bouton fermer). */
@@ -147,8 +151,11 @@ fun SettingsPanel(
     onOrbTheme: (Int) -> Unit,
     orbDynamic: Boolean,
     onOrbDynamic: (Boolean) -> Unit,
-    aiEngines: List<com.nexus.assistant.ai.AiEngineRegistry.Status>,
+    aiEngines: List<AiEngineRegistry.Status>,
     aiEngineId: String,
+    /** Résultat du dernier test de clé par moteur (bouton « Tester »). */
+    aiTests: Map<String, ProbeState>,
+    onTestAiEngine: (String) -> Unit,
     onSelectAiEngine: (String) -> Unit,
     onSaveAiKey: (String, String) -> Unit,
     onClearAiKey: (String) -> Unit,
@@ -221,7 +228,9 @@ fun SettingsPanel(
                 french = locale == Locale.FR,
                 engines = aiEngines,
                 selectedId = aiEngineId,
+                tests = aiTests,
                 onSelect = onSelectAiEngine,
+                onTest = onTestAiEngine,
                 onSaveKey = onSaveAiKey,
                 onClearKey = onClearAiKey,
                 onSaveModel = onSaveAiModel,
@@ -488,9 +497,11 @@ private fun VoicePanel(
 @Composable
 private fun AiEnginesPanel(
     french: Boolean,
-    engines: List<com.nexus.assistant.ai.AiEngineRegistry.Status>,
+    engines: List<AiEngineRegistry.Status>,
     selectedId: String,
+    tests: Map<String, ProbeState>,
     onSelect: (String) -> Unit,
+    onTest: (String) -> Unit,
     onSaveKey: (String, String) -> Unit,
     onClearKey: (String) -> Unit,
     onSaveModel: (String, String) -> Unit,
@@ -503,10 +514,12 @@ private fun AiEnginesPanel(
         Text(
             if (french) {
                 "Nexus utilise le moteur choisi en premier, puis les autres moteurs configurés en secours. " +
-                    "Les photos passent par un moteur qui sait les lire."
+                    "Les photos passent par un moteur qui sait les lire. « Tester » envoie un vrai appel : " +
+                    "tu vois si la clé est valide et quel modèle répond."
             } else {
                 "Nexus uses the selected engine first, then the other configured engines as backup. " +
-                    "Photos go to an engine that can read them."
+                    "Photos go to an engine that can read them. “Test” sends a real call: you see whether " +
+                    "the key is valid and which model answers."
             },
             fontSize = 11.sp,
             color = NexusDesign.Dim,
@@ -605,8 +618,60 @@ private fun AiEnginesPanel(
                             onClick = { onClearKey(engine.id) },
                         )
                     }
+                    SmallAction(
+                        label = if (tests[engine.id] is ProbeState.Running) {
+                            if (french) "Test…" else "Testing…"
+                        } else {
+                            if (french) "Tester" else "Test"
+                        },
+                        active = false,
+                        onClick = { onTest(engine.id) },
+                    )
+                }
+
+                // Verdict honnête du test : clé valide + modèle réellement
+                // servi, ou cause exacte du refus. Rien n'est inventé.
+                tests[engine.id]?.let { state ->
+                    val ok = state is ProbeState.Done && state.ok
+                    Text(
+                        probeLabel(state, french),
+                        fontSize = 11.sp,
+                        color = when {
+                            state is ProbeState.Running -> NexusDesign.Dim
+                            ok -> NexusDesign.Accent
+                            else -> NexusDesign.Danger
+                        },
+                    )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Verdict lisible d'un test de clé/modèle. S'appuie sur la même traduction
+ * d'erreur que la pastille de l'écran vocal : une seule vérité pour un même
+ * échec, où qu'il soit affiché.
+ */
+private fun probeLabel(state: ProbeState, french: Boolean): String = when (state) {
+    is ProbeState.Running -> if (french) "Test en cours…" else "Testing…"
+    is ProbeState.Done -> if (state.ok) {
+        val model = state.model ?: "?"
+        if (french) "Clé valide ✓ · modèle « $model »" else "Valid key ✓ · model “$model”"
+    } else {
+        when (aiIssueOf(state.error)) {
+            AiIssue.NO_KEY -> if (french) "Aucune clé enregistrée" else "No key saved"
+            AiIssue.INVALID_KEY -> if (french) "Clé refusée par le service" else "Key refused by the service"
+            AiIssue.QUOTA -> if (french) "Quota atteint sur ce service" else "Quota reached on this service"
+            AiIssue.MODEL ->
+                if (french) "Modèle inconnu ou retiré — choisis-en un autre"
+                else "Unknown or retired model — pick another"
+            AiIssue.NETWORK ->
+                if (french) "Service injoignable (réseau ou DNS)" else "Service unreachable (network or DNS)"
+            AiIssue.TIMEOUT -> if (french) "Pas de réponse dans le délai" else "No answer within the timeout"
+            AiIssue.SERVER -> if (french) "Le service a répondu par une erreur" else "The service returned an error"
+            AiIssue.EMPTY -> if (french) "Réponse vide ou illisible" else "Empty or unreadable answer"
+            AiIssue.OTHER, AiIssue.NONE -> if (french) "Test impossible" else "Test failed"
         }
     }
 }

@@ -94,6 +94,8 @@ fun NexusScreen(
     val voiceState by viewModel.voiceState.collectAsState()
     val voicePartial by viewModel.voicePartial.collectAsState()
     val micLevel by viewModel.voiceLevel.collectAsState()
+    // Verdict des tests de clé lancés depuis les réglages (un par moteur).
+    val aiTests by viewModel.aiTests.collectAsState()
     val strings = copy(ui.settings.locale)
     val context = LocalContext.current
     val listening = voiceState == com.nexus.assistant.voice.VoiceState.LISTENING
@@ -295,6 +297,8 @@ fun NexusScreen(
                 onOrbDynamic = { viewModel.setOrbDynamic(it) },
                 aiEngines = viewModel.aiEngines(),
                 aiEngineId = ui.settings.aiProviderId,
+                aiTests = aiTests,
+                onTestAiEngine = { viewModel.testAiEngine(it) },
                 onSelectAiEngine = { viewModel.setAiEngine(it) },
                 onSaveAiKey = { id, key -> viewModel.saveAiKey(id, key) },
                 onClearAiKey = { viewModel.clearAiKey(it) },

@@ -1,6 +1,21 @@
 package com.nexus.assistant.ai
 
 /**
+ * État d'un test de clé/modèle lancé depuis les réglages.
+ *
+ * Le test est un VRAI appel au fournisseur choisi : il distingue donc
+ * « clé enregistrée » de « clé valide » et « modèle accessible », ce qu'une
+ * simple liste déroulante ne peut pas faire.
+ */
+sealed interface ProbeState {
+    /** Test en cours : un appel réseau réel est parti vers ce moteur. */
+    data object Running : ProbeState
+
+    /** Test terminé : soit ça marche ([ok]), soit on connaît la cause exacte. */
+    data class Done(val ok: Boolean, val model: String?, val error: AIError?) : ProbeState
+}
+
+/**
  * Catalogue des moteurs IA de Nexus et construction de la chaîne d'appel.
  *
  * Neuf moteurs sont branchés : Gemini (protocole dédié), puis huit services
@@ -175,6 +190,49 @@ class AiEngineRegistry(
     fun clearKey(engineId: String) = keys.clearApiKey(engineId)
 
     fun hasKey(engineId: String): Boolean = keys.hasApiKey(engineId)
+
+    /** Résultat d'un test réel : ce moteur a-t-il vraiment répondu ? */
+    data class Probe(
+        val engineId: String,
+        val ok: Boolean,
+        val model: String? = null,
+        val error: AIError? = null,
+    )
+
+    /**
+     * Teste POUR DE VRAI un moteur : un appel minimal part vers son service,
+     * avec la clé enregistrée et le modèle demandé. Aucun repli n'est monté
+     * autour : on teste bien CE moteur-là, pas la chaîne. C'est le seul moyen
+     * honnête de dire si la clé est valide et quel modèle répond.
+     *
+     * La clé n'est jamais journalisée ni retournée : seuls le modèle et la
+     * cause d'échec remontent.
+     */
+    suspend fun probe(engineId: String, overrides: Map<String, String> = emptyMap()): Probe {
+        val engine = engines.firstOrNull { it.id == engineId }
+            ?: return Probe(engineId, ok = false, error = AIError.UNKNOWN)
+        val model = modelFor(engineId, overrides)
+        if (!keys.hasApiKey(engineId)) {
+            return Probe(engineId, ok = false, model = model, error = AIError.MISSING_KEY)
+        }
+        val result = try {
+            provider(engine, model).complete(
+                AIRequest(
+                    userMessage = "ping",
+                    systemPrompt = "Réponds exactement par : OK",
+                ),
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            AiResult.failure(AIError.UNKNOWN, engineId)
+        }
+        return when (result) {
+            // Le modèle réellement servi par le service (pas celui espéré).
+            is AiResult.Success -> Probe(engineId, ok = true, model = result.reply.model ?: model)
+            is AiResult.Failure -> Probe(engineId, ok = false, model = model, error = result.error)
+        }
+    }
 
     /**
      * Orchestrateur prêt à l'emploi : le moteur [primaryId] d'abord (s'il est

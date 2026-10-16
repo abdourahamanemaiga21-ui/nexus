@@ -45,6 +45,9 @@ fun VocalScreen(
     val voiceState by viewModel.voiceState.collectAsState()
     val network by viewModel.connection.collectAsState()
     val aiHealth by viewModel.aiHealth.collectAsState()
+    // Cause précise du dernier échec IA : permet de ne plus annoncer « hors
+    // ligne » quand c'est en réalité la clé, le quota ou le modèle.
+    val aiIssue by viewModel.aiIssue.collectAsState()
     // État RÉEL de la conversation continue (pas seulement le réglage mémorisé).
     val conversationActive by (viewModel.voice?.conversation ?: kotlinx.coroutines.flow.MutableStateFlow(false))
         .collectAsState()
@@ -85,7 +88,7 @@ fun VocalScreen(
     ) {
         VocalTopBar(
             connectionLevel = level,
-            connectionText = connectionLabel(level, french, aiHealth),
+            connectionText = connectionLabel(network, level, french, aiHealth, aiIssue),
             onSettings = onOpenSettings,
             onRefreshConnection = { viewModel.refreshConnection() },
             onCamera = { cameraLauncher.launch(null) },

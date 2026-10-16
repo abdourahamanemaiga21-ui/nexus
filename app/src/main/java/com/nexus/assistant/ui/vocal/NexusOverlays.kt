@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -229,6 +231,8 @@ fun NexusOverlayHost(
 
     val strings = copy(ui.settings.locale)
     val context = LocalContext.current
+    // Verdict des tests de clé lancés depuis les réglages (un par moteur).
+    val aiTests by viewModel.aiTests.collectAsState()
 
     val saveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -289,6 +293,8 @@ fun NexusOverlayHost(
             onOrbDynamic = { viewModel.setOrbDynamic(it) },
             aiEngines = viewModel.aiEngines(),
             aiEngineId = ui.settings.aiProviderId,
+            aiTests = aiTests,
+            onTestAiEngine = { viewModel.testAiEngine(it) },
             onSelectAiEngine = { viewModel.setAiEngine(it) },
             onSaveAiKey = { id, key -> viewModel.saveAiKey(id, key) },
             onClearAiKey = { viewModel.clearAiKey(it) },

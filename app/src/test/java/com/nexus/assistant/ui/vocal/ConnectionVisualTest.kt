@@ -1,8 +1,11 @@
 package com.nexus.assistant.ui.vocal
 
+import com.nexus.assistant.ai.AIError
 import com.nexus.assistant.android.ConnectionStatus
 import com.nexus.assistant.core.local.CoreState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionVisualTest {
@@ -30,10 +33,99 @@ class ConnectionVisualTest {
 
     @Test
     fun labelsAreLocalized() {
-        assertEquals("Hors ligne", connectionLabel(ConnectionLevel.OFFLINE, french = true))
-        assertEquals("Offline", connectionLabel(ConnectionLevel.OFFLINE, french = false))
-        assertEquals("Reconnexion", connectionLabel(ConnectionLevel.RECONNECTING, french = true))
-        assertEquals("Connected", connectionLabel(ConnectionLevel.READY, french = false))
+        assertEquals("Hors ligne", connectionLabel(ConnectionStatus.OFFLINE, ConnectionLevel.OFFLINE, french = true))
+        assertEquals("Offline", connectionLabel(ConnectionStatus.OFFLINE, ConnectionLevel.OFFLINE, french = false))
+        assertEquals(
+            "Connexion en cours",
+            connectionLabel(ConnectionStatus.CONNECTING, ConnectionLevel.RECONNECTING, french = true),
+        )
+        assertEquals("Connected", connectionLabel(ConnectionStatus.ONLINE, ConnectionLevel.READY, french = false))
+    }
+
+    // --- Honnêteté de la pastille (correction d'un faux état) ----------------
+
+    /**
+     * Le faux « IA hors ligne » : une panne du fournisseur IA n'est plus
+     * présentée comme une coupure Internet. C'est le cœur de la correction.
+     */
+    @Test
+    fun aiFailureWithWorkingNetworkNeverClaimsOffline() {
+        AiIssue.entries.filter { it != AiIssue.NONE }.forEach { issue ->
+            val label = connectionLabel(
+                network = ConnectionStatus.ONLINE,
+                level = ConnectionLevel.OFFLINE,
+                french = true,
+                aiHealth = AiHealth.FAILING,
+                issue = issue,
+            )
+            assertFalse("issue=$issue → « $label » ne doit pas annoncer une coupure", label.contains("Hors ligne"))
+            assertFalse(label.contains("hors ligne"))
+        }
+    }
+
+    @Test
+    fun thePillNamesTheExactCause() {
+        fun fr(issue: AiIssue) = connectionLabel(
+            network = ConnectionStatus.ONLINE,
+            level = ConnectionLevel.OFFLINE,
+            french = true,
+            aiHealth = AiHealth.FAILING,
+            issue = issue,
+        )
+
+        assertTrue(fr(AiIssue.NO_KEY).startsWith("Clé IA requise"))
+        assertTrue(fr(AiIssue.INVALID_KEY).startsWith("Clé IA invalide"))
+        assertTrue(fr(AiIssue.QUOTA).startsWith("Quota IA dépassé"))
+        assertTrue(fr(AiIssue.MODEL).startsWith("Modèle IA indisponible"))
+        // Panne du service : « IA indisponible », pas « hors ligne ».
+        assertEquals("IA indisponible — messages gardés", fr(AiIssue.SERVER))
+        assertEquals("IA indisponible — messages gardés", fr(AiIssue.TIMEOUT))
+        assertEquals("IA indisponible — messages gardés", fr(AiIssue.NETWORK))
+    }
+
+    /** Un problème de clé se corrige : ce n'est pas une « panne » rouge. */
+    @Test
+    fun aMissingOrInvalidKeyIsOrangeAndSaysWhatToFix() {
+        assertEquals(ConnectionLevel.RECONNECTING, connectionLevel(ConnectionStatus.ONLINE, aiConfigured = false))
+        assertEquals(
+            "Clé IA invalide — messages gardés",
+            connectionLabel(ConnectionStatus.ONLINE, ConnectionLevel.RECONNECTING, true, AiHealth.UNKNOWN, AiIssue.INVALID_KEY),
+        )
+    }
+
+    /** Là où « hors ligne » est vrai : le réseau est réellement absent. */
+    @Test
+    fun offlineIsReservedForARealNetworkOutage() {
+        assertEquals(
+            "Hors ligne",
+            connectionLabel(ConnectionStatus.OFFLINE, ConnectionLevel.OFFLINE, true, AiHealth.OK, AiIssue.NONE),
+        )
+        assertEquals(
+            "Offline",
+            connectionLabel(ConnectionStatus.OFFLINE, ConnectionLevel.OFFLINE, false, AiHealth.FAILING, AiIssue.SERVER),
+        )
+    }
+
+    @Test
+    fun everyAiErrorHasADisplayableCause() {
+        assertEquals(AiIssue.NONE, aiIssueOf(null))
+        assertEquals(AiIssue.NO_KEY, aiIssueOf(AIError.MISSING_KEY))
+        assertEquals(AiIssue.INVALID_KEY, aiIssueOf(AIError.AUTH))
+        assertEquals(AiIssue.QUOTA, aiIssueOf(AIError.QUOTA))
+        assertEquals(AiIssue.MODEL, aiIssueOf(AIError.MODEL_UNAVAILABLE))
+        assertEquals(AiIssue.MODEL, aiIssueOf(AIError.VISION_UNSUPPORTED))
+        assertEquals(AiIssue.NETWORK, aiIssueOf(AIError.NO_NETWORK))
+        assertEquals(AiIssue.TIMEOUT, aiIssueOf(AIError.TIMEOUT))
+        assertEquals(AiIssue.SERVER, aiIssueOf(AIError.HTTP))
+        assertEquals(AiIssue.EMPTY, aiIssueOf(AIError.EMPTY_RESPONSE))
+        assertEquals(AiIssue.EMPTY, aiIssueOf(AIError.INVALID_RESPONSE))
+        assertEquals(AiIssue.OTHER, aiIssueOf(AIError.UNKNOWN))
+        // Aucune erreur du catalogue n'est oubliée : chacune a une cause.
+        AIError.entries.forEach { error ->
+            if (error != AIError.MISSING_KEY && error != AIError.AUTH) {
+                assertFalse("$error doit rester une panne visible", aiIssueOf(error) == AiIssue.NONE)
+            }
+        }
     }
 
     @Test
