@@ -670,7 +670,12 @@ private fun probeLabel(state: ProbeState, french: Boolean): String = when (state
                 if (french) "Service injoignable (réseau ou DNS)" else "Service unreachable (network or DNS)"
             AiIssue.TIMEOUT -> if (french) "Pas de réponse dans le délai" else "No answer within the timeout"
             AiIssue.SERVER -> if (french) "Le service a répondu par une erreur" else "The service returned an error"
-            AiIssue.EMPTY -> if (french) "Réponse vide ou illisible" else "Empty or unreadable answer"
+            // Une réponse 200 sans texte exploitable prouve que la requête a
+            // été acceptée : le dire évite de faire cherche une clé cassée là
+            // où il n'y a qu'un modèle bavard ou un filtre de sécurité.
+            AiIssue.EMPTY ->
+                if (french) "Le service répond mais sans texte — clé acceptée"
+                else "The service answers but with no text — key accepted"
             AiIssue.OTHER, AiIssue.NONE -> if (french) "Test impossible" else "Test failed"
         }
     }
