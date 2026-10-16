@@ -1,0 +1,12 @@
+<!--
+    Icône adaptative (Android 8+) : le système applique le masque de la
+    plateforme (cercle, carré arrondi, goutte…) sur ces trois couches.
+    Le « N » et son nœud restent donc visibles quelle que soit la forme
+    choisie par l'utilisateur — l'ancienne icône, elle, était un dessin figé.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <!-- Icônes thémées (Android 13+) : mark blanc, couleurs du système. -->
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
+</adaptive-icon>
