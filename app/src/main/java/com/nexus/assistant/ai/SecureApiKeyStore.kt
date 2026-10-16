@@ -47,6 +47,12 @@ class SecureApiKeyStore private constructor(
      * non versionné (gemini.api_key=..., groq.api_key=..., xai.api_key=...,
      * openai.api_key=..., etc. — un bloc par moteur).
      * Retourne null si absent.
+     *
+     * Limite connue : tant que le fichier local est présent dans les assets de
+     * l'application, il fait repli et peut donc faire réapparaître une clé que
+     * l'utilisateur vient d'effacer. Supprimer ce fichier (après l'import
+     * automatique vers le stockage chiffré) lève cette ambiguïté et retire la
+     * clé de l'APK.
      */
     override fun getApiKey(providerId: String): String? {
         readEncrypted(providerId)?.let { stored ->
@@ -98,9 +104,17 @@ class SecureApiKeyStore private constructor(
         private const val IV_SIZE = 12
         private const val TAG_BITS = 128
 
+        /** Suffixe d'un secret local : `<moteur>.api_key=...`. */
+        internal const val SUFFIX = ".api_key"
+
         /**
          * Usine Android : clés chiffrées dans les préférences privées de l'app.
-         * Importe aussi un ai-secrets.properties local si présent (non versionné).
+         *
+         * Si un ai-secrets.properties local (non versionné) est présent, ses
+         * clés sont reprises UNE FOIS dans le stockage chiffré. Sans cet
+         * import, supprimer ce fichier — seul moyen de ne plus embarquer la
+         * clé dans l'APK — couperait l'IA de l'utilisateur. Une clé déjà
+         * enregistrée via les réglages n'est jamais écrasée.
          */
         fun create(context: Context): SecureApiKeyStore {
             val prefs = context.getSharedPreferences("nexus_ai_keys", Context.MODE_PRIVATE)
@@ -108,13 +122,42 @@ class SecureApiKeyStore private constructor(
                 context.assets.open("ai-secrets.properties").use { Properties().apply { load(it) } }
             }.getOrNull()
 
-            return SecureApiKeyStore(
+            val store = SecureApiKeyStore(
                 readEncrypted = { id -> prefs.getString(prefKey(id), null) },
                 writeEncrypted = { id, value -> prefs.edit().putString(prefKey(id), value).apply() },
                 removeEncrypted = { id -> prefs.edit().remove(prefKey(id)).apply() },
                 localProperties = localProps,
             )
+
+            localProps?.let { props ->
+                // « déjà chiffrée » (et non « clé disponible ») : le repli sur
+                // le fichier ferait croire à tort qu'une clé est enregistrée.
+                val stored = { id: String -> prefs.getString(prefKey(id), null) != null }
+                localKeysToImport(props, stored).forEach { (id, value) ->
+                    runCatching { store.saveApiKey(id, value) }
+                }
+            }
+            return store
         }
+
+        /**
+         * Clés à reprendre d'un fichier de secrets local, filtrées et triées :
+         * entrée `<moteur>.api_key`, valeur non vide, et aucune clé déjà
+         * chiffrée (on n'écrase jamais un réglage de l'utilisateur).
+         *
+         * Fonction pure, testée en JVM : aucun chiffrement, aucun Android.
+         */
+        internal fun localKeysToImport(
+            props: Properties,
+            alreadyStored: (String) -> Boolean,
+        ): List<Pair<String, String>> = props.stringPropertyNames()
+            .filter { it.endsWith(SUFFIX) }
+            .sorted()
+            .mapNotNull { name ->
+                val id = name.removeSuffix(SUFFIX).trim()
+                val value = props.getProperty(name)?.trim().orEmpty()
+                if (id.isEmpty() || value.isEmpty() || alreadyStored(id)) null else id to value
+            }
 
         private fun prefKey(providerId: String) = "key_$providerId"
     }
