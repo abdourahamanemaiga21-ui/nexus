@@ -121,13 +121,46 @@ fun NexusScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> if (granted) exportChat(context, ui) else Toast.makeText(context, "Stockage refusé", Toast.LENGTH_SHORT).show() }
 
-    // Photo depuis le chat : capture appareil ou galerie → base64 JPEG → même
-    // chemin vision que l'écran vocal (aucune logique IA dupliquée).
+    // Photo depuis le chat : capture PLEIN FORMAT (fichier cache + FileProvider)
+    // ou galerie → base64 JPEG 1600 px → même chemin vision que l'écran vocal
+    // (aucune logique IA dupliquée). L'ancienne miniature TakePicturePreview
+    // était illisible pour un document ou un exercice.
     var photoSheet by remember { mutableStateOf(false) }
+    var pendingPhoto by remember { mutableStateOf<File?>(null) }
     val chatCameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap ->
-        bitmap?.let { viewModel.send("", imageBase64 = PhotoAttach.encode(it)) }
+        ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val file = pendingPhoto
+        pendingPhoto = null
+        val encoded = if (saved) {
+            PhotoCapture.encodeAndDelete(file)
+        } else {
+            // Capture annulée ou échouée : le fichier temporaire part, rien
+            // n'est envoyé à l'IA.
+            PhotoCapture.delete(file)
+            null
+        }
+        if (encoded != null) viewModel.onPhotoCaptured(encoded) else viewModel.onCaptureCancelled()
+    }
+
+    fun takePhoto() {
+        val file = PhotoCapture.newFile(context)
+        if (file == null) {
+            Toast.makeText(context, strings.photoDenied, Toast.LENGTH_SHORT).show()
+            viewModel.onCaptureCancelled()
+            return
+        }
+        pendingPhoto = file
+        chatCameraLauncher.launch(PhotoCapture.uriFor(context, file))
+    }
+
+    // Commande « scanne ce document » / « reconnais ce QR code » : la caméra
+    // s'ouvre directement, au lieu de renvoyer vers une icône à trouver.
+    LaunchedEffect(ui.captureRequest) {
+        if (ui.captureRequest != null) {
+            viewModel.consumeCaptureRequest()
+            takePhoto()
+        }
     }
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -178,7 +211,6 @@ fun NexusScreen(
                     strings = strings,
                     core = ui.core,
                     onMemory = { viewModel.setPanel(Panel.MEMORY) },
-                    onSettings = { viewModel.setPanel(Panel.SETTINGS) },
                     onShare = { viewModel.shareChat() },
                 )
 
@@ -198,6 +230,7 @@ fun NexusScreen(
                     dynamic = ui.settings.orbDynamic,
                     audioLevel = if (listening) micLevel else 0f,
                     expand = ui.messages.isEmpty(),
+                    showLogo = ui.settings.orbLogo,
                 )
 
                 ChatThread(
@@ -247,7 +280,7 @@ fun NexusScreen(
                 strings = strings,
                 onCamera = {
                     photoSheet = false
-                    chatCameraLauncher.launch(null)
+                    takePhoto()
                 },
                 onGallery = {
                     photoSheet = false
@@ -262,49 +295,9 @@ fun NexusScreen(
         if (!hostPanels) return@Box
 
         when (ui.panel) {
-            Panel.SETTINGS -> SettingsPanel(
-                strings = strings,
-                locale = ui.settings.locale,
-                userName = ui.settings.userName,
-                voiceMode = ui.settings.voiceMode,
-                personality = ui.settings.personality,
-                assistantActive = ui.settings.assistantActive,
-                onAssistantActive = { viewModel.setAssistantActive(it) },
-                onName = { viewModel.setUserName(it) },
-                onLocale = { viewModel.setLocale(it) },
-                onVoiceMode = { viewModel.setVoiceMode(it) },
-                onPersonality = { viewModel.setPersonality(it) },
-                onClearChat = { viewModel.clearChat() },
-                onClearMemory = { viewModel.clearMemories() },
-                onSaveChat = ::saveChat,
-                wakeWord = ui.settings.wakeWord,
-                onWakeWord = { viewModel.setWakeWord(it) },
-                smartOffline = ui.settings.smartOffline,
-                onSmartOffline = { viewModel.setSmartOffline(it) },
-                voiceSession = ui.settings.voiceSession,
-                onVoiceSession = { viewModel.setVoiceSession(it) },
-                voices = rememberVoices(viewModel, ui.settings.ttsVoice),
-                selectedVoice = ui.settings.ttsVoice,
-                onVoice = { viewModel.setVoice(it) },
-                voiceRate = ui.settings.ttsRate,
-                onVoiceRate = { viewModel.setVoiceRate(it) },
-                onPreviewVoice = { viewModel.previewVoice() },
-                orbStyle = ui.settings.orbStyle,
-                onOpenOrbStyle = { viewModel.setOrbPicker(true) },
-                orbTheme = ui.settings.orbTheme,
-                onOrbTheme = { viewModel.setOrbTheme(it) },
-                orbDynamic = ui.settings.orbDynamic,
-                onOrbDynamic = { viewModel.setOrbDynamic(it) },
-                aiEngines = viewModel.aiEngines(),
-                aiEngineId = ui.settings.aiProviderId,
-                aiTests = aiTests,
-                onTestAiEngine = { viewModel.testAiEngine(it) },
-                onSelectAiEngine = { viewModel.setAiEngine(it) },
-                onSaveAiKey = { id, key -> viewModel.saveAiKey(id, key) },
-                onClearAiKey = { viewModel.clearAiKey(it) },
-                onSaveAiModel = { id, model -> viewModel.setAiModel(id, model) },
-                onClose = { viewModel.setPanel(Panel.NONE) },
-            )
+            Panel.SETTINGS -> com.nexus.assistant.ui.vocal.SettingsScreen(viewModel) {
+                viewModel.setPanel(Panel.NONE)
+            }
 
             Panel.MEMORY -> MemoryPanel(
                 strings = strings,
@@ -337,6 +330,8 @@ fun NexusScreen(
                 onTheme = { viewModel.setOrbTheme(it) },
                 onToggleDynamic = { viewModel.setOrbDynamic(!ui.settings.orbDynamic) },
                 onClose = { viewModel.setOrbPicker(false) },
+                logo = ui.settings.orbLogo,
+                onToggleLogo = { viewModel.setOrbLogo(!ui.settings.orbLogo) },
             )
         }
     }
@@ -407,7 +402,13 @@ internal fun Onboarding(strings: NexusCopy, onEnter: (String) -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        CoreOrb(state = CoreState.IDLE, size = 110.dp, onPress = { })
+        // Logo de marque : le N en cristal facetté (et non l'ancien cercle
+        // violet dans un cercle). Il vit ici, sur l'écran d'accueil, et non
+        // au centre de l'orbe animé.
+        com.nexus.assistant.ui.orb.NexusCrystalMark(
+            size = 96.dp,
+            glow = NexusDesign.Nexus,
+        )
         Spacer(Modifier.height(24.dp))
         Text(strings.appName, style = NexusDesign.TitleStyle, color = NexusDesign.Fg, fontSize = 30.sp)
         Spacer(Modifier.height(6.dp))
@@ -484,7 +485,6 @@ private fun TopBar(
     strings: NexusCopy,
     core: CoreState,
     onMemory: () -> Unit,
-    onSettings: () -> Unit,
     onShare: () -> Unit,
 ) {
     val status = when (core) {
@@ -520,8 +520,6 @@ private fun TopBar(
             Icon(Icons.Default.Share, contentDescription = "Partager", tint = NexusDesign.Fog)
         }
         PanelButton(strings.memory, onMemory)
-        Spacer(Modifier.width(8.dp))
-        PanelButton(strings.settings, onSettings)
     }
 }
 
@@ -555,6 +553,8 @@ private fun OrbHero(
     audioLevel: Float,
     /** true tant que la conversation est vide : l'orbe occupe alors la vedette. */
     expand: Boolean,
+    /** Logo « N » au centre de l'orbe (réglable). */
+    showLogo: Boolean = true,
 ) {
     Column(
         modifier = Modifier
@@ -571,11 +571,23 @@ private fun OrbHero(
         ) {
             // La borne en hauteur garantit qu'il reste toujours de la place
             // au fil de discussion et à la barre de saisie.
+            // Fil vide : l'orbe occupe la vedette sans coller aux bords.
+            // Fil actif : il redevient un rappel discret (120 dp) pour rendre
+            // la place aux messages et à la barre de saisie.
             val side = if (expand) {
-                minOf(maxWidth * 0.90f, 340.dp, maxHeight * 0.55f)
+                minOf(maxWidth * 0.80f, 300.dp, maxHeight * 0.48f)
             } else {
-                minOf(maxWidth * 0.55f, 200.dp, maxHeight * 0.45f)
+                minOf(maxWidth * 0.34f, 120.dp, maxHeight * 0.26f)
             }
+            // Décor holographique (Partie 8) : cadres + socle derrière l'orbe.
+            com.nexus.assistant.ui.orb.OrbDecor(
+                state = core,
+                accent = androidx.compose.ui.graphics.Color(
+                    com.nexus.assistant.ui.orb.OrbPalettes.effective(palette, core, dynamic).accent,
+                ),
+                modifier = Modifier.size(side * 1.18f),
+                active = true,
+            )
             OrbStage(
                 state = core,
                 audioLevel = audioLevel,
@@ -585,6 +597,7 @@ private fun OrbHero(
                 modifier = Modifier.size(side),
                 palette = palette,
                 dynamic = dynamic,
+                showLogo = showLogo,
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -697,8 +710,10 @@ private fun Bubble(line: ChatLine) {
             .padding(horizontal = 14.dp, vertical = 10.dp)
         // Photo jointe : affichée dans la bulle au-dessus du texte, pour que
         // l'utilisateur voie exactement l'image qu'il a envoyée.
+        // Décodage protégé : une image abîmée ou trop grande ne doit jamais
+        // faire tomber l'écran de conversation (elle est simplement ignorée).
         val photo = line.imageDataBase64?.let { encoded ->
-            remember(line.id) { PhotoAttach.decode(encoded) }
+            remember(line.id) { runCatching { PhotoAttach.decode(encoded) }.getOrNull() }
         }
         if (photo != null) {
             Column(
@@ -723,7 +738,7 @@ private fun Bubble(line: ChatLine) {
                     )
                 }
             }
-        } else if (com.nexus.assistant.ui.math.MathParser.looksMathematical(line.text)) {
+        } else if (runCatching { com.nexus.assistant.ui.math.MathParser.looksMathematical(line.text) }.getOrDefault(false)) {
             com.nexus.assistant.ui.math.MathRichText(
                 text = line.text,
                 style = TextStyle(fontSize = 14.sp, lineHeight = 19.sp),

@@ -22,7 +22,16 @@ enum class ActionCategory(val id: String) {
     EMAIL("email"),
 
     /** Écritures au calendrier. */
-    CALENDAR("calendar");
+    CALENDAR("calendar"),
+
+    /**
+     * Pilotage de l'écran (accessibilité) : toucher, défiler, revenir.
+     * Autoriser cette catégorie UNE fois rend le guidage vocal multi-étapes
+     * fluide (« entre dans WhatsApp, clique sur Envoyer ») : Nexus ne redemande
+     * plus à chaque geste, mais seulement au premier. Une action destructive
+     * reste détectée séparément par SecurityPolicy.
+     */
+    SCREEN("screen");
 
     /**
      * Ce que la demande d'autorisation annonce : une fois, et ce qui se passe
@@ -49,6 +58,13 @@ enum class ActionCategory(val id: String) {
         } else {
             "Allow calendar entries? Only once: after that I add them without asking again."
         }
+        SCREEN -> if (fr) {
+            "Autoriser le pilotage de l'écran ? Une seule fois : ensuite je touche, je défile et je navigue " +
+                "moi-même dans tes applications, étape par étape, sans te redemander à chaque geste."
+        } else {
+            "Allow screen control? Only once: after that I tap, scroll and navigate in your apps " +
+                "step by step, without asking at every gesture."
+        }
     }
 
     /** Confirmation courte après acceptation. */
@@ -61,6 +77,8 @@ enum class ActionCategory(val id: String) {
         else "Got it: I now prepare your emails directly."
         CALENDAR -> if (fr) "C'est noté : j'ajoute désormais tes événements directement."
         else "Got it: I now add your events directly."
+        SCREEN -> if (fr) "C'est noté : je pilote désormais l'écran étape par étape sans redemander."
+        else "Got it: I now drive the screen step by step without asking again."
     }
 
     companion object {
@@ -70,7 +88,11 @@ enum class ActionCategory(val id: String) {
             "sms", "whatsapp", "message" -> MESSAGES
             "email" -> EMAIL
             "calendar" -> CALENDAR
+            "tap", "scroll", "back", "home", "recents", "split_screen", "floating_app" -> SCREEN
             else -> null
         }
+
+        /** Catégorie d'un outil de l'agent (mêmes noms que le vocabulaire du prompt). */
+        fun ofTool(tool: String): ActionCategory? = of(tool)
     }
 }

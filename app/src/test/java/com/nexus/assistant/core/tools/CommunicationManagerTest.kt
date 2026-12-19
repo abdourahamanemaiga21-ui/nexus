@@ -69,8 +69,14 @@ class CommunicationManagerTest {
                 else -> {
                     val numbers = hits.values.first()
                     val name = hits.keys.first()
-                    if (numbers.size > 1) ContactResolver.Match.MultipleNumbers(name, numbers)
-                    else ContactResolver.Match.Unique(name, numbers.first())
+                    if (numbers.size > 1) {
+                        ContactResolver.Match.MultipleNumbers(
+                            name,
+                            numbers.map { ContactNumber(it) },
+                        )
+                    } else {
+                        ContactResolver.Match.Unique(name, numbers.first())
+                    }
                 }
             }
         }
@@ -150,6 +156,45 @@ class CommunicationManagerTest {
         val result = tool.exec(NexusIntent.CALL, mapOf("contact" to "maman"))
         assertIs<ToolResult.PermissionRequired>(result)
         assertTrue(result.permission.contains("READ_CONTACTS"))
+    }
+
+    /** Carnet avec libellés : « appelle le numéro Orange de Maman ». */
+    private class LabeledContacts : ContactResolver {
+        val queries = mutableListOf<String>()
+        override fun find(query: String): ContactResolver.Match {
+            queries += query
+            return ContactResolver.Match.MultipleNumbers(
+                "Maman",
+                listOf(
+                    ContactNumber("+221771111111", "Orange"),
+                    ContactNumber("+221772222222", "Malitel"),
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `appelle le numero Orange d un contact avec plusieurs numeros`(): Unit = runBlocking {
+        val dialer = FakeDialer()
+        val contacts = LabeledContacts()
+        val tool = CommunicationManager(dialer, FakeSms(), FakeEmail(), contacts)
+        val result = tool.exec(NexusIntent.CALL, mapOf("contact" to "le numéro Orange de Maman"))
+        assertIs<ToolResult.Success>(result)
+        // CommunicationManager ouvre le composeur (DialerLauncher.dial).
+        assertEquals(listOf("+221771111111"), dialer.dialed)
+        // Le libellé est retiré du nom avant la recherche du contact.
+        assertEquals(listOf("Maman"), contacts.queries)
+    }
+
+    @Test
+    fun `libelle inconnu - tous les numeros sont annonces`(): Unit = runBlocking {
+        val dialer = FakeDialer()
+        val tool = CommunicationManager(dialer, FakeSms(), FakeEmail(), LabeledContacts())
+        val result = tool.exec(NexusIntent.CALL, mapOf("contact" to "le numéro Moov de Maman"))
+        assertIs<ToolResult.InvalidInput>(result)
+        assertTrue(result.message.contains("Orange"), result.message)
+        assertTrue(result.message.contains("Malitel"), result.message)
+        assertTrue(dialer.calls.isEmpty())
     }
 
     @Test

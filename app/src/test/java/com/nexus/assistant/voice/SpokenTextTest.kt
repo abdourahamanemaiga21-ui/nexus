@@ -47,8 +47,9 @@ class SpokenTextTest {
         assertEquals("3 fois 4.", SpokenText.forSpeech("3x4."))
         // L'espace avant « : » est retirée : la synthèse n'en a pas besoin.
         assertEquals("La moitié: 1 sur 2.", SpokenText.forSpeech("La moitié : 1/2."))
-        assertEquals("x exposant 2.", SpokenText.forSpeech("x^2."))
-        assertEquals("racine carrée de 9 égal 3.", SpokenText.forSpeech("√9 = 3."))
+        // Formules lues en français naturel (filtre LaTeX du Partie 3).
+        assertEquals("x au carré.", SpokenText.forSpeech("x^2."))
+        assertEquals("racine de 9 égal 3.", SpokenText.forSpeech("√9 = 3."))
         assertEquals("Le café et le thé.", SpokenText.forSpeech("Le café & le thé."))
     }
 

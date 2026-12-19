@@ -4,6 +4,8 @@ import com.nexus.assistant.core.NexusAction
 import com.nexus.assistant.core.NexusIntent
 import com.nexus.assistant.core.NexusTool
 import com.nexus.assistant.core.ToolResult
+import com.nexus.assistant.core.tools.ContactTarget
+import com.nexus.assistant.core.tools.ContactMessages
 
 /**
  * Phase H — appels, SMS et e-mails réels, préparés jamais silencieux.
@@ -50,35 +52,21 @@ class CommunicationManager(
     // --- Appel -----------------------------------------------------------------
 
     private fun handleCall(dial: DialerLauncher, action: NexusAction): ToolResult {
-        val number = action.parameters["number"]?.takeIf { it.isNotBlank() }
-        if (number != null) {
-            // Numéro déjà résolu (par IntentAnalyzer ou par l'utilisateur).
-            return dial.dial(number)
-        }
+        // « le numéro Orange de Maman » arrive d'un bloc dans "contact" :
+        // ContactTarget sépare le nom du libellé, annonce tous les numéros
+        // quand c'est ambigu, et n'invente jamais un numéro.
         val contact = action.parameters["contact"]?.trim().orEmpty()
         if (contact.isEmpty()) {
-            return ToolResult.InvalidInput("Qui veux-tu que j'appelle ?")
+            val number = action.parameters["number"]?.takeIf { it.isNotBlank() }
+                ?: return ToolResult.InvalidInput("Qui veux-tu que j'appelle ?")
+            return dial.dial(number)
         }
-        if (ActionParsers.isExplicitNumber(contact)) {
-            return dial.dial(contact)
-        }
-        val resolver = contacts
-            ?: return ToolResult.Unavailable("Je ne peux pas chercher les contacts sans accès au téléphone.")
-        return when (val match = resolver.find(contact)) {
-            is ContactResolver.Match.Unique -> dial.dial(match.address)
-            is ContactResolver.Match.Ambiguous ->
-                ToolResult.InvalidInput(ContactMessages.ambiguous(match.displayName, match.candidates))
-            is ContactResolver.Match.MultipleNumbers ->
-                ToolResult.InvalidInput(ContactMessages.multipleNumbers(match.displayName, match.numbers))
-            ContactResolver.Match.None ->
-                ToolResult.NotFound(ContactMessages.NONE)
-            ContactResolver.Match.PermissionMissing ->
-                ToolResult.PermissionRequired(
-                    "J'ai besoin de l'accès aux contacts pour trouver \"$contact\". Autorise-le dans les réglages.",
-                    "android.permission.READ_CONTACTS",
-                )
-            is ContactResolver.Match.Error ->
-                ToolResult.Failure("Je n'ai pas pu lire les contacts.", match.message)
+        return when (val outcome = ContactTarget.resolve(contact, contacts)) {
+            is ContactTarget.Outcome.Ready -> dial.dial(outcome.number)
+            is ContactTarget.Outcome.Unusable -> outcome.result
+            is ContactTarget.Outcome.NeedsNumber -> ToolResult.InvalidInput(
+                ContactMessages.multipleNumbers(outcome.displayName, outcome.numbers),
+            )
         }
     }
 
@@ -90,28 +78,14 @@ class CommunicationManager(
         if (recipient.isEmpty()) {
             return ToolResult.InvalidInput("À qui veux-tu envoyer un message ?")
         }
-        if (ActionParsers.isExplicitNumber(recipient)) {
-            return sms?.compose(recipient, body)
-                ?: ToolResult.Unavailable("L'envoi de SMS n'est pas branché sur Android.")
-        }
-        val resolver = contacts
-            ?: return ToolResult.Unavailable("Je ne peux pas chercher les contacts sans accès au téléphone.")
-        return when (val match = resolver.find(recipient)) {
-            is ContactResolver.Match.Unique -> sms?.compose(match.address, body)
-                ?: ToolResult.Unavailable("L'envoi de SMS n'est pas branché sur Android.")
-            is ContactResolver.Match.Ambiguous ->
-                ToolResult.InvalidInput(ContactMessages.ambiguous(match.displayName, match.candidates))
-            is ContactResolver.Match.MultipleNumbers ->
-                ToolResult.InvalidInput(ContactMessages.multipleNumbers(match.displayName, match.numbers))
-            ContactResolver.Match.None ->
-                ToolResult.NotFound(ContactMessages.NONE)
-            ContactResolver.Match.PermissionMissing ->
-                ToolResult.PermissionRequired(
-                    "J'ai besoin de l'accès aux contacts pour trouver \"$recipient\". Autorise-le dans les réglages.",
-                    "android.permission.READ_CONTACTS",
-                )
-            is ContactResolver.Match.Error ->
-                ToolResult.Failure("Je n'ai pas pu lire les contacts.", match.message)
+        val launcher = sms
+            ?: return ToolResult.Unavailable("L'envoi de SMS n'est pas branché sur Android.")
+        return when (val outcome = ContactTarget.resolve(recipient, contacts)) {
+            is ContactTarget.Outcome.Ready -> launcher.compose(outcome.number, body)
+            is ContactTarget.Outcome.Unusable -> outcome.result
+            is ContactTarget.Outcome.NeedsNumber -> ToolResult.InvalidInput(
+                ContactMessages.multipleNumbers(outcome.displayName, outcome.numbers),
+            )
         }
     }
 

@@ -72,23 +72,32 @@ class OpenAiCompatProvider(
             var last: AiResult = AiResult.failure(AIError.HTTP, id)
             for (model in candidates) {
                 val body = buildRequestBody(request, model)
-                val wire = try {
-                    val exchange = http ?: HttpExchange { key0, body0, timeout0 ->
-                        rawExchange(key0, body0, timeout0)
+                // Reprises automatiques sur les pannes passagères (5xx, délai,
+                // liaison coupée) : un jusqu'au-bout du service ne doit pas
+                // faire croire que l'utilisateur est hors ligne.
+                val exchange = http ?: HttpExchange { key0, body0, timeout0 ->
+                    rawExchange(key0, body0, timeout0)
+                }
+                val wire: HttpWire? = AiRetry.withRetries(
+                    // Reprises bornées par la moitié du budget du fournisseur.
+                    budgetMillis = (timeoutMillis / 2).coerceAtLeast(1_500),
+                    shouldRetry = { w -> w == null || AiRetry.isTransientCode(w.code) },
+                    onIOException = { null },
+                ) { _ ->
+                    try {
+                        exchange.exchange(key, body, timeoutMillis)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
                     }
-                    exchange.exchange(key, body, timeoutMillis)
-                } catch (e: TimeoutCancellationException) {
-                    return@withContext AiResult.failure(AIError.TIMEOUT, id)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: SocketTimeoutException) {
-                    return@withContext AiResult.failure(AIError.TIMEOUT, id)
-                } catch (e: UnknownHostException) {
-                    return@withContext AiResult.failure(AIError.NO_NETWORK, id)
-                } catch (e: IOException) {
-                    return@withContext AiResult.failure(AIError.NO_NETWORK, id)
-                } catch (e: Exception) {
-                    return@withContext AiResult.failure(AIError.UNKNOWN, id)
+                }
+                if (wire == null) {
+                    return@withContext if (network?.isOnline() == false) {
+                        AiResult.failure(AIError.NO_NETWORK, id)
+                    } else {
+                        AiResult.failure(AIError.CONNECTION_FAILED, id)
+                    }
                 }
 
                 last = mapHttp(wire, model)

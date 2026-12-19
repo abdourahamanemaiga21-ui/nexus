@@ -13,8 +13,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -23,7 +27,7 @@ import androidx.core.content.ContextCompat
 import com.nexus.assistant.core.local.CoreState
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.ui.modern.NexusViewModel
-import com.nexus.assistant.ui.modern.PhotoAttach
+import com.nexus.assistant.ui.modern.PhotoCapture
 import com.nexus.assistant.ui.orb.OrbPalettes
 import com.nexus.assistant.ui.orb.OrbStage
 import com.nexus.assistant.voice.VoiceState
@@ -37,7 +41,6 @@ import com.nexus.assistant.voice.VoiceState
 @Composable
 fun VocalScreen(
     viewModel: NexusViewModel,
-    onOpenSettings: () -> Unit,
     onOpenOrbPicker: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -48,6 +51,8 @@ fun VocalScreen(
     // Cause précise du dernier échec IA : permet de ne plus annoncer « hors
     // ligne » quand c'est en réalité la clé, le quota ou le modèle.
     val aiIssue by viewModel.aiIssue.collectAsState()
+    // Indicateur discret du fournisseur IA réellement utilisé (« Groq (repli) »).
+    val aiEngineUsed by viewModel.aiEngineUsed.collectAsState()
     // État RÉEL de la conversation continue (pas seulement le réglage mémorisé).
     val conversationActive by (viewModel.voice?.conversation ?: kotlinx.coroutines.flow.MutableStateFlow(false))
         .collectAsState()
@@ -58,18 +63,51 @@ fun VocalScreen(
     val core = if (listening) CoreState.LISTENING else ui.core
     val level = connectionLevel(network, viewModel.isAiConfigured(), aiHealth)
 
-    // Niveau micro réel (RMS normalisé 0..1) pour l'orbe, 0 hors écoute.
-    val micLevel by viewModel.voiceLevel.collectAsState()
-    val orbLevel = if (listening) micLevel else 0f
+    // Le niveau micro (RMS normalisé 0..1) est lu DANS la zone de l'orbe
+    // (voir plus bas), pas ici : collecté à la racine de l'écran, il changeait
+    // 30 à 60 fois par seconde et recomposait tout l'écran vocal — en-tête,
+    // libellé et contrôles compris. Confiné à l'orbe, le reste ne bouge plus.
 
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> if (!granted) viewModel.voice?.onMicrophoneDenied() }
 
-    // Caméra : photo → base64 → même chemin vision que le reste de l'app.
+    // Caméra : photo PLEIN FORMAT (fichier cache + FileProvider) → base64 →
+    // même chemin vision que le reste de l'app. La miniature de
+    // TakePicturePreview ne permettait pas de lire un document.
+    var pendingPhoto by remember { mutableStateOf<java.io.File?>(null) }
     val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap -> bitmap?.let { viewModel.send("", fromVoice = false, imageBase64 = PhotoAttach.encode(it)) } }
+        ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val file = pendingPhoto
+        pendingPhoto = null
+        val encoded = if (saved) {
+            PhotoCapture.encodeAndDelete(file)
+        } else {
+            // Annulée ou échouée : le temporaire est supprimé, rien n'est envoyé.
+            PhotoCapture.delete(file)
+            null
+        }
+        if (encoded != null) viewModel.onPhotoCaptured(encoded) else viewModel.onCaptureCancelled()
+    }
+
+    fun takePhoto() {
+        val file = PhotoCapture.newFile(context)
+        if (file == null) {
+            viewModel.onCaptureCancelled()
+            return
+        }
+        pendingPhoto = file
+        cameraLauncher.launch(PhotoCapture.uriFor(context, file))
+    }
+
+    // « scanne ce document » / « reconnais ce QR code » : caméra ouverte ici.
+    LaunchedEffect(ui.captureRequest) {
+        if (ui.captureRequest != null) {
+            viewModel.consumeCaptureRequest()
+            takePhoto()
+        }
+    }
 
     fun startMic() {
         val granted = ContextCompat.checkSelfPermission(
@@ -88,10 +126,10 @@ fun VocalScreen(
     ) {
         VocalTopBar(
             connectionLevel = level,
-            connectionText = connectionLabel(network, level, french, aiHealth, aiIssue),
-            onSettings = onOpenSettings,
+            connectionText = connectionLabel(network, level, french, aiHealth, aiIssue) +
+                (aiEngineUsed?.takeIf { level == ConnectionLevel.READY }?.let { " · $it" } ?: ""),
             onRefreshConnection = { viewModel.refreshConnection() },
-            onCamera = { cameraLauncher.launch(null) },
+            onCamera = { takePhoto() },
         )
 
         BoxWithConstraints(
@@ -100,7 +138,22 @@ fun VocalScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val side = if (maxWidth < maxHeight) maxWidth else maxHeight
+            val micLevel by viewModel.voiceLevel.collectAsState()
+            val orbLevel = if (listening) micLevel else 0f
+            // Orbe centré, avec une vraie marge : il ne colle plus aux bords
+            // et laisse respirer le libellé d'état et les trois contrôles.
+            // Plafonné pour rester équilibré sur les grands écrans.
+            val side = minOf(maxWidth * 0.86f, maxHeight * 0.82f, 380.dp)
+            // Décor holographique (Partie 8) : cadres hexagonaux + socle,
+            // derrière l'orbe, dans le même carré.
+            com.nexus.assistant.ui.orb.OrbDecor(
+                state = core,
+                accent = androidx.compose.ui.graphics.Color(OrbPalettes.effective(OrbPalettes.at(ui.settings.orbTheme), core, ui.settings.orbDynamic).accent),
+                // Plus large que la sphère : les cadres hexagonaux doivent
+                // être visibles AUTOUR d'elle, jamais coupés par le Canvas.
+                modifier = Modifier.size(side * 1.18f),
+                active = true,
+            )
             OrbStage(
                 state = core,
                 audioLevel = orbLevel,
@@ -112,6 +165,7 @@ fun VocalScreen(
                 // (écoute / réflexion / parole / action / panne) si activé.
                 palette = OrbPalettes.at(ui.settings.orbTheme),
                 dynamic = ui.settings.orbDynamic,
+                showLogo = ui.settings.orbLogo,
             )
         }
 

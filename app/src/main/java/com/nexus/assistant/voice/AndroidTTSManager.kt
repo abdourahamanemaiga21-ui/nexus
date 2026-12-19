@@ -50,7 +50,15 @@ class AndroidTTSManager(appContext: Context) : TTSManager {
         // Le texte d'interface passe par SpokenText : markdown retiré, symboles
         // prononçables. C'est ce qui évite la lecture « machine ». Si la
         // préparation vide le texte, on lit l'original plutôt que rien.
-        val spoken = SpokenText.forSpeech(text).ifBlank { text }
+        // La préparation est protégée : elle s'exécute avant le try/catch de
+        // la synthèse, donc une exception y aurait fermé l'application au
+        // moment même où Nexus commence à répondre.
+        val spoken = try {
+            SpokenText.forSpeech(text).ifBlank { text }
+        } catch (e: Throwable) {
+            runCatching { com.nexus.assistant.CrashLog.mark("tts : ${e::class.java.simpleName}: ${e.message}") }
+            text
+        }
 
         applyProfile()
         speaking = true

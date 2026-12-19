@@ -87,15 +87,63 @@ class ContactTargetTest {
         assertTrue(message.contains("Mama"), message)
     }
 
+    // --- Plusieurs numéros : libellés (Orange, Malitel…) -------------------------
+
+    private val labeled = listOf(
+        ContactNumber("+221770000001", "Orange"),
+        ContactNumber("+221770000002", "Malitel"),
+        ContactNumber("+221770000003", null),
+    )
+
     @Test
-    fun `contact a plusieurs numeros - le premier est pris par defaut`() {
-        // Choix demandé par l'utilisateur : Nexus ne fait plus trancher pour un
-        // contact qui possède plusieurs numéros, il prend le premier.
-        val resolver = FakeContacts(
-            ContactResolver.Match.MultipleNumbers("Papa", listOf("+221770000001", "+221770000002")),
-        )
-        val ready = ContactTarget.resolve("Papa", resolver) as ContactTarget.Outcome.Ready
-        assertEquals("+221770000001", ready.number)
-        assertEquals("Papa", ready.displayName)
+    fun `plusieurs numeros sans libelle demande - tous les numeros sont annonces`() {
+        // Nexus ne choisit plus à la place de l'utilisateur : il annonce tout.
+        val resolver = FakeContacts(ContactResolver.Match.MultipleNumbers("Papa", labeled))
+        val outcome = ContactTarget.resolve("Papa", resolver) as ContactTarget.Outcome.NeedsNumber
+        assertEquals("Papa", outcome.displayName)
+        assertEquals(3, outcome.numbers.size)
+        val message = ContactMessages.multipleNumbers(outcome.displayName, outcome.numbers)
+        assertTrue(message.contains("Orange"), message)
+        assertTrue(message.contains("Malitel"), message)
     }
+
+    @Test
+    fun `le numero Orange d un contact est celui qui est compose`() {
+        val resolver = FakeContacts(ContactResolver.Match.MultipleNumbers("Maman", labeled))
+        val ready = ContactTarget.resolve("le numéro Orange de Maman", resolver)
+            as ContactTarget.Outcome.Ready
+        assertEquals("+221770000001", ready.number)
+        assertTrue(ready.displayName.orEmpty().contains("Orange"), ready.displayName.orEmpty())
+        assertEquals(listOf("Maman"), resolver.queries)
+    }
+
+    @Test
+    fun `libelle avec casse et accents differente est reconnu`() {
+        // L'utilisateur dicte « Malitél » ou « malitel » : le libellé reste reconnu.
+        val resolver = FakeContacts(ContactResolver.Match.MultipleNumbers("Maman", labeled))
+        val ready = ContactTarget.resolve("le numéro Malitél de Maman", resolver)
+            as ContactTarget.Outcome.Ready
+        assertEquals("+221770000002", ready.number)
+        assertEquals(listOf("Maman"), resolver.queries)
+    }
+
+    @Test
+    fun `libelle inexistant - les numeros disponibles sont annonces`() {
+        val resolver = FakeContacts(ContactResolver.Match.MultipleNumbers("Maman", labeled))
+        val outcome = ContactTarget.resolve("le numéro Moov de Maman", resolver)
+            as ContactTarget.Outcome.Unusable
+        val message = (outcome.result as ToolResult.InvalidInput).message
+        assertTrue(message.contains("Moov"), message)
+        assertTrue(message.contains("Orange"), message)
+        assertTrue(message.contains("Malitel"), message)
+    }
+
+    @Test
+    fun `libelle et nom sont separes correctement`() {
+        assertEquals("Maman" to "Orange", ContactTarget.splitLabelHint("le numéro Orange de Maman"))
+        assertEquals("Maman" to "Orange", ContactTarget.splitLabelHint("Le numéro Orange de Maman"))
+        assertEquals("Papa" to "mobile", ContactTarget.splitLabelHint("le mobile de Papa"))
+        assertEquals("Maman" to null, ContactTarget.splitLabelHint("Maman"))
+    }
+
 }

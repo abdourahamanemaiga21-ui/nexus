@@ -107,6 +107,44 @@ object OrbStyles {
                 layer = OrbLayer.WHITE, alpha = 0.16f * e.glow,
             )
 
+            // 7. Comète : une tête vive qui parcourt un anneau, suivie d'une
+            //    traînée qui s'éteint. C'est le détail qui fait lire l'orbe
+            //    comme une machine en mouvement plutôt qu'un logo fixe.
+            val cometAngle = spinDeg * 1.9f
+            val cometRadius = 0.72f * e.breathe
+            repeat(4) { i ->
+                val trail = cometAngle - i * 16f
+                val a = trail * DEG
+                primitives += OrbPrimitive.Disc(
+                    x = cos(a) * cometRadius, y = sin(a) * cometRadius,
+                    r = 0.028f - i * 0.005f,
+                    layer = if (i == 0) OrbLayer.WHITE else OrbLayer.SALMON,
+                    alpha = (0.90f - i * 0.20f) * (0.55f + 0.45f * e.glow),
+                )
+            }
+            primitives += OrbPrimitive.Glow(
+                x = cos(cometAngle * DEG) * cometRadius,
+                y = sin(cometAngle * DEG) * cometRadius,
+                r = 0.13f,
+                layer = OrbLayer.WHITE,
+                alpha = 0.28f + 0.25f * e.level,
+            )
+
+            // 8. Anneau interne rapide, contrarotatif : l'énergie tourne à
+            //    deux vitesses, la profondeur se lit sans texte ni logo.
+            primitives += OrbPrimitive.Arc(
+                x = 0f, y = 0f, r = 0.40f * e.breathe, width = 0.008f,
+                layer = OrbLayer.WHITE,
+                alpha = 0.30f + 0.20f * e.level,
+                startAngle = -spinDeg * 2.6f, sweep = 210f,
+            )
+            primitives += OrbPrimitive.Arc(
+                x = 0f, y = 0f, r = 0.30f * e.breathe, width = 0.006f,
+                layer = OrbLayer.SALMON,
+                alpha = 0.26f + 0.22f * e.level,
+                startAngle = spinDeg * 3.2f + 90f, sweep = 120f,
+            )
+
             primitives
         },
     )

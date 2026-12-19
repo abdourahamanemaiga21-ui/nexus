@@ -187,4 +187,122 @@ class ReminderAndCalendarTest {
         assertEquals("cours de maths", title)
         assertTrue(whenText.contains("demain"))
     }
+
+    // --- Partie 2c : chemins NATIFS (Horloge + CalendarContract) ---------------------
+
+    /** Horloge native factice : alarmes et minuteurs réellement demandés. */
+    private class FakeClockGateway : NativeClockGateway {
+        val alarms = mutableListOf<Triple<Int, Int, String?>>()
+        val timers = mutableListOf<Pair<Long, String?>>()
+        override fun setAlarm(hour: Int, minute: Int, label: String?): ToolResult {
+            alarms += Triple(hour, minute, label)
+            return ToolResult.Success("Alarme programmée dans Horloge.")
+        }
+        override fun setTimer(seconds: Long, label: String?): ToolResult {
+            timers += seconds to label
+            return ToolResult.Success("Minuteur lancé dans Horloge.")
+        }
+    }
+
+    /** Agenda réel factice : écriture directe par CalendarContract. */
+    private class FakeCalendarStore(
+        private val writable: Boolean = true,
+        private val entries: List<CalendarEntry> = emptyList(),
+    ) : CalendarStore {
+        val created = mutableListOf<CalendarEntry>()
+        override fun canWrite(): Boolean = writable
+        override fun read(fromMillis: Long, toMillis: Long, limit: Int): CalendarStore.Read =
+            CalendarStore.Read.Ok(entries)
+        override fun create(
+            startMillis: Long,
+            endMillis: Long,
+            title: String,
+            description: String?,
+            location: String?,
+            reminderMinutes: Int?,
+        ): ToolResult {
+            created += CalendarEntry(title, startMillis, endMillis, location)
+            return ToolResult.Success("Événement ajouté à l'agenda.")
+        }
+    }
+
+    @Test
+    fun `rappel court - alarme posee dans l Horloge native`(): Unit = runBlocking {
+        val clock = FakeClockGateway()
+        val result = ReminderManager(
+            FakeScheduler(),
+            fixedClock,
+            zone,
+            nativeClock = clock,
+        ).exec("de réviser les maths à 18h")
+        assertIs<ToolResult.Success>(result)
+        val alarm = clock.alarms.single()
+        assertEquals(18, alarm.first)
+        assertEquals(0, alarm.second)
+        assertTrue(alarm.third.orEmpty().contains("réviser les maths"), alarm.third.orEmpty())
+        assertTrue(result.message.contains("Horloge"), result.message)
+    }
+
+    @Test
+    fun `rappel lointain - evenement de calendrier avec rappel`(): Unit = runBlocking {
+        val store = FakeCalendarStore()
+        // 5 jours plus tard : l'alarme d'horloge ne sait pas viser une date.
+        val result = ReminderManager(
+            FakeScheduler(),
+            fixedClock,
+            zone,
+            nativeClock = FakeClockGateway(),
+            calendar = store,
+        ).exec("de payer la facture dans 5 jours à 9h")
+        assertIs<ToolResult.Success>(result)
+        assertEquals(1, store.created.size)
+        assertTrue(store.created.single().title.contains("payer la facture"))
+    }
+
+    @Test
+    fun `sans Horloge ni agenda le rappel reste honnete`(): Unit = runBlocking {
+        val scheduler = FakeScheduler()
+        val result = ReminderManager(scheduler, fixedClock, zone).exec("de réviser à 18h")
+        assertIs<ToolResult.Success>(result)
+        assertEquals(1, scheduler.scheduled.size)
+        assertTrue(result.message.contains("Nexus"), result.message)
+    }
+
+    @Test
+    fun `lecture d agenda - les evenements reels sont annonces`(): Unit = runBlocking {
+        val store = FakeCalendarStore(
+            entries = listOf(
+                CalendarEntry("Réunion", fixedClock.nowMillis() + 2 * 3600_000, fixedClock.nowMillis() + 3 * 3600_000),
+            ),
+        )
+        val result = CalendarManager(
+            launcher = null,
+            clock = fixedClock,
+            zone = zone,
+            store = store,
+        ).execute(
+            com.nexus.assistant.core.NexusAction(
+                com.nexus.assistant.core.NexusIntent.CALENDAR,
+                "CalendarManager",
+                mapOf("query" to "qu'est-ce que j'ai demain ?"),
+            ),
+        )
+        assertIs<ToolResult.Success>(result)
+        assertTrue(result.message.contains("Réunion"), result.message)
+    }
+
+    @Test
+    fun `creation d evenement - ecriture directe quand un agenda existe`(): Unit = runBlocking {
+        val store = FakeCalendarStore()
+        val result = CalendarManager(
+            launcher = null,
+            clock = fixedClock,
+            zone = zone,
+            store = store,
+        ).exec("cours de maths demain à 15h")
+        assertIs<ToolResult.Success>(result)
+        assertEquals(1, store.created.size)
+        assertEquals("cours de maths", store.created.single().title)
+        assertTrue(result.message.contains("ajouté"), result.message)
+    }
 }

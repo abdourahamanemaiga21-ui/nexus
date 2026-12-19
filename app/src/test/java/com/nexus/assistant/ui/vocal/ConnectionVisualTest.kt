@@ -73,14 +73,16 @@ class ConnectionVisualTest {
             issue = issue,
         )
 
-        assertTrue(fr(AiIssue.NO_KEY).startsWith("Clé IA requise"))
-        assertTrue(fr(AiIssue.INVALID_KEY).startsWith("Clé IA invalide"))
-        assertTrue(fr(AiIssue.QUOTA).startsWith("Quota IA dépassé"))
-        assertTrue(fr(AiIssue.MODEL).startsWith("Modèle IA indisponible"))
+        // La pastille reste COURTE et ne réclame rien au repos : sans clé,
+        // Nexus travaille en local, ce n'est pas une panne.
+        assertEquals("Mode local", fr(AiIssue.NO_KEY))
+        assertEquals("Clé invalide", fr(AiIssue.INVALID_KEY))
+        assertEquals("Quota atteint", fr(AiIssue.QUOTA))
+        assertEquals("Modèle indisponible", fr(AiIssue.MODEL))
         // Panne du service : « IA indisponible », pas « hors ligne ».
-        assertEquals("IA indisponible — messages gardés", fr(AiIssue.SERVER))
-        assertEquals("IA indisponible — messages gardés", fr(AiIssue.TIMEOUT))
-        assertEquals("IA indisponible — messages gardés", fr(AiIssue.NETWORK))
+        assertEquals("IA indisponible", fr(AiIssue.SERVER))
+        assertEquals("IA indisponible", fr(AiIssue.TIMEOUT))
+        assertEquals("IA indisponible", fr(AiIssue.NETWORK))
     }
 
     /** Un problème de clé se corrige : ce n'est pas une « panne » rouge. */
@@ -88,7 +90,7 @@ class ConnectionVisualTest {
     fun aMissingOrInvalidKeyIsOrangeAndSaysWhatToFix() {
         assertEquals(ConnectionLevel.RECONNECTING, connectionLevel(ConnectionStatus.ONLINE, aiConfigured = false))
         assertEquals(
-            "Clé IA invalide — messages gardés",
+            "Clé invalide",
             connectionLabel(ConnectionStatus.ONLINE, ConnectionLevel.RECONNECTING, true, AiHealth.UNKNOWN, AiIssue.INVALID_KEY),
         )
     }

@@ -25,6 +25,9 @@ class AndroidScreenGateway(private val context: Context) : ScreenGateway {
         }
     }
 
+    override fun currentPackageName(): String? =
+        NexusAccessibilityService.Bridge.service?.rootInActiveWindow?.packageName?.toString()
+
     override fun readScreenText(maxChars: Int): String? =
         NexusAccessibilityService.Bridge.service?.readScreenText(maxChars)
 
@@ -36,10 +39,13 @@ class AndroidScreenGateway(private val context: Context) : ScreenGateway {
 
     override fun globalAction(kind: ScreenAction): Boolean {
         val service = NexusAccessibilityService.Bridge.service ?: return false
+        if (kind == ScreenAction.LOCK && android.os.Build.VERSION.SDK_INT < 28) return false
         val action = when (kind) {
             ScreenAction.BACK -> AccessibilityService.GLOBAL_ACTION_BACK
             ScreenAction.HOME -> AccessibilityService.GLOBAL_ACTION_HOME
             ScreenAction.RECENTS -> AccessibilityService.GLOBAL_ACTION_RECENTS
+            // API 28+ uniquement : garde défensive au-dessus.
+            ScreenAction.LOCK -> AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
         }
         return service.performGlobalAction(action)
     }

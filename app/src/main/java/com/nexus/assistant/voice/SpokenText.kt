@@ -49,7 +49,11 @@ object SpokenText {
     fun forSpeech(raw: String, maxChars: Int = DEFAULT_MAX_CHARS): String {
         if (raw.isBlank()) return ""
 
-        var text = raw
+        // Formules : converties en français naturel AVANT tout le reste
+        // (« \sqrt{3} + 2 » → « racine de 3 plus 2 », « \frac{1}{2} » →
+        //  « 1 sur 2 », « x^{2} » → « x au carré »). Sans ce passage, le moteur
+        // TTS lirait « barre oblique sqrt ouvrez accolade ».
+        var text = com.nexus.assistant.core.math.LatexToUnicode.toSpeech(raw)
         text = codeBlock.replace(text, " ")
         text = memoise.replace(text, " ")
         text = markdownLink.replace(text, "$1")
@@ -98,9 +102,14 @@ object SpokenText {
         out = out.replace(Regex("(?<=\\d)\\s*\\*\\s*(?=\\d)"), " fois ")
         // « 1/2 » lu « 1 sur 2 », mais « et/ou » reste tel quel.
         out = out.replace(Regex("(?<=\\d)\\s*/\\s*(?=\\d)"), " sur ")
-        // Exposants usuels : x^2 → x exposant 2
+        // Exposants usuels : x^2 → x exposant 2 (les exposants ² et ³ sont
+        // déjà dits « au carré » / « au cube » par le filtre LaTeX).
         out = out.replace(Regex("\\^(\\d)"), " exposant $1")
         out = out.replace(Regex("√\\s*(\\d)"), " racine carrée de $1")
+        out = out.replace("√", " racine de ")
+        out = out.replace("≤", " inférieur ou égal à ")
+        out = out.replace("≥", " supérieur ou égal à ")
+        out = out.replace("÷", " divisé par ")
         out = out.replace("&", " et ")
         out = out.replace("→", " vers ")
         out = out.replace("%", " pour cent") // occurrences isolées restantes

@@ -19,12 +19,17 @@ import com.nexus.assistant.core.tools.AppLauncher
 import com.nexus.assistant.core.tools.AppLauncher.Resolved
 import com.nexus.assistant.core.tools.AppSearch
 import com.nexus.assistant.core.tools.BrowserLauncher
+import com.nexus.assistant.core.tools.CalendarEntry
 import com.nexus.assistant.core.tools.CalendarLauncher
+import com.nexus.assistant.core.tools.CalendarStore
+import com.nexus.assistant.core.tools.ContactNumber
 import com.nexus.assistant.core.tools.ContactResolver
 import com.nexus.assistant.core.tools.ContactResolver.Match
 import com.nexus.assistant.core.tools.DialerLauncher
 import com.nexus.assistant.core.tools.EmailLauncher
 import com.nexus.assistant.core.tools.MediaControllerGateway
+import com.nexus.assistant.core.tools.MultiWindowGateway
+import com.nexus.assistant.core.tools.NativeClockGateway
 import com.nexus.assistant.core.tools.ReminderScheduler
 import com.nexus.assistant.core.tools.SettingsLauncher
 import com.nexus.assistant.core.tools.SmsLauncher
@@ -326,7 +331,11 @@ object AndroidGateways {
             val wanted = ActionParsers.normalizeName(query)
             if (wanted.isEmpty()) return Match.None
 
-            val numbers = mutableMapOf<Long, MutableSet<String>>()
+            // Tous les numéros de chaque contact, avec leur libellé : c'est ce
+            // qui permet « appelle le numéro Orange de Maman ». Le libellé
+            // vient de LABEL (libellé personnalisé, où les gens écrivent
+            // « Orange », « Malitel »…) sinon du TYPE standard traduit.
+            val numbers = mutableMapOf<Long, MutableList<ContactNumber>>()
             val names = mutableMapOf<Long, String>()
             try {
                 context.contentResolver.query(
@@ -335,6 +344,8 @@ object AndroidGateways {
                         ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                         ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                         ContactsContract.CommonDataKinds.Phone.NUMBER,
+                        ContactsContract.CommonDataKinds.Phone.TYPE,
+                        ContactsContract.CommonDataKinds.Phone.LABEL,
                     ),
                     null,
                     null,
@@ -343,12 +354,22 @@ object AndroidGateways {
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(0)
                         val name = cursor.getString(1) ?: continue
-                        val number = cursor.getString(2) ?: continue
+                        val number = cursor.getString(2)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                         val normalized = ActionParsers.normalizeName(name)
-                        if (normalized.contains(wanted)) {
-                            numbers.getOrPut(id) { mutableSetOf() }.add(number)
-                            names[id] = name
+                        if (!normalized.contains(wanted)) continue
+                        val type = if (cursor.isNull(3)) -1 else cursor.getInt(3)
+                        val customLabel = cursor.getString(4)?.trim()?.takeIf { it.isNotEmpty() }
+                        val list = numbers.getOrPut(id) { mutableListOf() }
+                        // Un même numéro peut apparaître deux fois (compte local
+                        // + compte Google synchronisé) : on le garde une fois,
+                        // avec le libellé le plus parlant.
+                        val existing = list.indexOfFirst { it.number.filter(Char::isDigit) == number.filter(Char::isDigit) }
+                        val entry = ContactNumber(number, phoneLabel(type, customLabel))
+                        when {
+                            existing < 0 -> list += entry
+                            list[existing].label == null && entry.label != null -> list[existing] = entry
                         }
+                        names[id] = name
                     }
                 }
             } catch (e: SecurityException) {
@@ -365,11 +386,144 @@ object AndroidGateways {
             }
             val id = numbers.keys.first()
             val name = names[id] ?: return Match.None
-            val contactNumbers = numbers[id]?.toList().orEmpty()
+            val contactNumbers = numbers[id].orEmpty()
             return when {
                 contactNumbers.size > 1 -> Match.MultipleNumbers(name, contactNumbers)
-                else -> Match.Unique(name, contactNumbers.first())
+                contactNumbers.size == 1 -> Match.Unique(name, contactNumbers.first().number)
+                else -> Match.None
             }
+        }
+
+        /** Libellé lisible d'un numéro : libellé personnalisé d'abord, sinon type standard. */
+        private fun phoneLabel(type: Int, customLabel: String?): String? {
+            if (customLabel != null) return customLabel
+            return when (type) {
+                ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE -> "Mobile"
+                ContactsContract.CommonDataKinds.Phone.TYPE_HOME -> "Domicile"
+                ContactsContract.CommonDataKinds.Phone.TYPE_WORK -> "Bureau"
+                ContactsContract.CommonDataKinds.Phone.TYPE_FAX_HOME,
+                ContactsContract.CommonDataKinds.Phone.TYPE_FAX_WORK,
+                -> "Fax"
+                ContactsContract.CommonDataKinds.Phone.TYPE_MAIN -> "Principal"
+                ContactsContract.CommonDataKinds.Phone.TYPE_OTHER -> "Autre"
+                else -> null
+            }
+        }
+    }
+
+    // --- Multi-fenêtrage (écran partagé, fenêtres flottantes) --------------------------------
+
+    /**
+     * Écran partagé et fenêtres flottantes par intents : aucune permission
+     * spéciale, mais chaque capacité est vérifiée AVANT d'être annoncée.
+     *
+     *  - écran partagé : disponible depuis Android 7 ; l'activité est lancée
+     *    avec `FLAG_ACTIVITY_LAUNCH_ADJACENT`, le système la pose à côté ;
+     *  - fenêtres flottantes : exigent que la surcouche supporte le mode
+     *    « freeform » (`FEATURE_FREEFORM_WINDOW_MANAGEMENT`). Beaucoup de
+     *    ROMs (dont MIUI) ne l'exposent pas : on le dit franchement au lieu de
+     *    prétendre avoir ouvert une petite fenêtre.
+     */
+    class AndroidMultiWindowGateway(private val context: Context) : MultiWindowGateway {
+
+        private fun launchIntent(packageName: String): Intent? =
+            context.packageManager.getLaunchIntentForPackage(packageName)
+
+        override fun supportsSplitScreen(): Boolean =
+            android.os.Build.VERSION.SDK_INT >= 24
+
+        override fun supportsFreeform(): Boolean = try {
+            context.packageManager.hasSystemFeature(
+                PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT,
+            )
+        } catch (_: Exception) {
+            false
+        }
+
+        override fun openSplit(packageName: String): ToolResult =
+            launchInCompartment(packageName, adjacent = true, alone = false)
+
+        override fun openSplitPair(first: String, second: String): ToolResult {
+            if (!supportsSplitScreen()) {
+                return ToolResult.Unavailable(
+                    "Cet appareil n'autorise pas l'écran partagé.",
+                )
+            }
+            val firstResult = launchInCompartment(first, adjacent = true, alone = false)
+            if (firstResult !is ToolResult.Success) return firstResult
+            val secondResult = launchInCompartment(second, adjacent = true, alone = false)
+            if (secondResult !is ToolResult.Success) return secondResult
+            return ToolResult.Success(
+                "J'ai lancé les deux applications côte à côte. Si l'écran affiche encore une " +
+                    "seule app, ouvre les applications récentes et choisis « écran partagé » : " +
+                    "certaines surcouches imposent ce dernier geste.",
+            )
+        }
+
+        override fun openFloating(packageName: String): ToolResult {
+            if (!supportsFreeform()) {
+                return ToolResult.Unavailable(
+                    "Cet appareil n'autorise pas les fenêtres flottantes (mode freeform absent). " +
+                        "L'écran partagé, lui, reste disponible.",
+                )
+            }
+            return try {
+                val intent = launchIntent(packageName)
+                    ?: return ToolResult.NotFound("Cette application n'a pas d'écran d'accueil lançable.")
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val metrics = context.resources.displayMetrics
+                val left = metrics.widthPixels / 6
+                val top = metrics.heightPixels / 6
+                val options = android.app.ActivityOptions.makeBasic().apply {
+                    // Fenêtre déplaçable d'environ deux tiers de l'écran.
+                    setLaunchBounds(
+                        android.graphics.Rect(
+                            left,
+                            top,
+                            metrics.widthPixels - left,
+                            metrics.heightPixels - top,
+                        ),
+                    )
+                }
+                context.startActivity(intent, options.toBundle())
+                ToolResult.Success("J'ai ouvert l'application en fenêtre flottante.")
+            } catch (e: ActivityNotFoundException) {
+                ToolResult.NotFound("Nexus n'a pas trouvé cette application sur ton téléphone.")
+            } catch (e: Exception) {
+                ToolResult.Failure("Je n'ai pas pu ouvrir cette fenêtre flottante.", e.message)
+            }
+        }
+
+        /** Lance un package dans un compartiment (volet) d'écran partagé. */
+        private fun launchInCompartment(
+            packageName: String,
+            adjacent: Boolean,
+            alone: Boolean,
+        ): ToolResult {
+            if (!supportsSplitScreen()) {
+                return ToolResult.Unavailable("Cet appareil n'autorise pas l'écran partagé.")
+            }
+          return try {
+            val intent = launchIntent(packageName)
+                ?: return ToolResult.NotFound("Cette application n'a pas d'écran d'accueil lançable.")
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
+                    (if (adjacent) Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT else 0),
+            )
+            context.startActivity(intent)
+            ToolResult.Success(
+                if (alone) "J'ai ouvert l'application."
+                else "J'ai placé l'application dans un volet d'écran partagé.",
+            )
+        } catch (e: ActivityNotFoundException) {
+            ToolResult.NotFound("Nexus n'a pas trouvé cette application sur ton téléphone.")
+        } catch (e: SecurityException) {
+            ToolResult.Failure("Android refuse ce placement de fenêtre.", e.message)
+        } catch (e: Exception) {
+            ToolResult.Failure("Je n'ai pas pu placer cette application à côté.", e.message)
+          }
         }
     }
 
@@ -427,6 +581,77 @@ object AndroidGateways {
         )
     }
 
+    // --- Horloge native (vraies alarmes, vrais minuteurs) ---------------------------------------
+
+    /**
+     * Programme directement dans l'application Horloge du téléphone :
+     *  - `AlarmClock.ACTION_SET_ALARM` + SKIP_UI → alarme posée pour de bon ;
+     *  - `AlarmClock.ACTION_SET_TIMER` + SKIP_UI → minuteur natif.
+     *
+     * La sonnerie devient celle du téléphone (volume alarme, vibrateur, snooze)
+     * et survit à la fermeture de Nexus : l'app Horloge est la propriétaire de
+     * l'alarme, l'utilisateur la voit et peut la modifier.
+     */
+    class AndroidNativeClockGateway(private val context: Context) : NativeClockGateway {
+
+        override fun setAlarm(hour: Int, minute: Int, label: String?): ToolResult = try {
+            val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label ?: "Nexus")
+                // SKIP_UI : pas d'écran de validation, l'alarme est réellement posée.
+                putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            ToolResult.Success(
+                "Alarme programmée dans Horloge à ${clockLabel(hour, minute)}" +
+                    (label?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "") + ".",
+            )
+        } catch (e: ActivityNotFoundException) {
+            ToolResult.Unavailable("Aucune application Horloge n'est disponible sur cet appareil.")
+        } catch (e: SecurityException) {
+            ToolResult.PermissionRequired(
+                "Android refuse de programmer cette alarme.",
+                "com.android.alarm.permission.SET_ALARM",
+            )
+        } catch (e: Exception) {
+            ToolResult.Failure("Je n'ai pas pu programmer cette alarme.", e.message)
+        }
+
+        override fun setTimer(seconds: Long, label: String?): ToolResult = try {
+            val intent = Intent(android.provider.AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds.toInt())
+                putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label ?: "Nexus")
+                putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            ToolResult.Success("Minuteur de ${describeSeconds(seconds)} lancé dans Horloge.")
+        } catch (e: ActivityNotFoundException) {
+            ToolResult.Unavailable("Aucune application Horloge n'est disponible sur cet appareil.")
+        } catch (e: SecurityException) {
+            ToolResult.PermissionRequired(
+                "Android refuse de lancer ce minuteur.",
+                "com.android.alarm.permission.SET_ALARM",
+            )
+        } catch (e: Exception) {
+            ToolResult.Failure("Je n'ai pas pu lancer ce minuteur.", e.message)
+        }
+
+        private fun clockLabel(hour: Int, minute: Int): String =
+            "${hour.toString().padStart(2, '0')}h${minute.toString().padStart(2, '0')}"
+
+        private fun describeSeconds(seconds: Long): String {
+            val minutes = seconds / 60
+            return when {
+                seconds < 60 -> "$seconds seconde${if (seconds > 1) "s" else ""}"
+                seconds % 60 == 0L -> "$minutes minute${if (minutes > 1) "s" else ""}"
+                else -> "$minutes min ${seconds % 60} s"
+            }
+        }
+    }
+
     // --- Calendrier ---------------------------------------------------------------------------
 
     /** ACTION_INSERT : l'utilisateur vérifie puis enregistre — jamais d'écriture directe. */
@@ -452,6 +677,171 @@ object AndroidGateways {
             ToolResult.Unavailable("Aucune application calendrier n'est disponible sur cet appareil.")
         } catch (e: Exception) {
             ToolResult.Failure("Je n'ai pas pu préparer l'événement.", e.message)
+        }
+    }
+
+    // --- Calendrier (CalendarContract : lecture ET écriture) ----------------------------------
+
+    /**
+     * Calendrier réel par CalendarContract : lecture des événements d'une
+     * période et création directe, sans formulaire intermédiaire.
+     *
+     *  - lecture : `Instances` sur la plage demandée (les événements récurrents
+     *    apparaissent à leur vraie occurrence) ;
+     *  - écriture : `Events` sur le premier agenda inscriptible de l'appareil,
+     *    plus une entrée `Reminders` quand un rappel est demandé.
+     *
+     * Chaque échec est converti en résultat exploitable : permission manquante
+     * ([ToolResult.PermissionRequired]), aucun agenda inscriptible
+     * ([ToolResult.Unavailable]), erreur technique ([ToolResult.Failure]).
+     */
+    class AndroidCalendarStore(private val context: Context) : CalendarStore {
+
+        private fun hasRead(): Boolean =
+            context.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED
+
+        private fun hasWrite(): Boolean =
+            context.checkSelfPermission(android.Manifest.permission.WRITE_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED
+
+        /**
+         * Premier agenda inscriptible : privilégié (`IS_PRIMARY`), sinon
+         * n'importe quel agenda synchronisé sur lequel on a le droit d'écrire.
+         * On ne devine jamais un identifiant : sans agenda, on le dit.
+         */
+        private fun writableCalendar(): Pair<Long, String>? = try {
+            val projection = arrayOf(
+                CalendarContract.Calendars._ID,
+                CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+            )
+            val selection =
+                "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND " +
+                    "${CalendarContract.Calendars.VISIBLE} = 1 AND " +
+                    "${CalendarContract.Calendars.DELETED} = 0"
+            val args = arrayOf(
+                CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString(),
+            )
+            val order = "${CalendarContract.Calendars.IS_PRIMARY} DESC"
+            context.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                projection,
+                selection,
+                args,
+                order,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    val name = cursor.getString(1) ?: "Calendrier"
+                    return id to name
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+
+        override fun canWrite(): Boolean = hasWrite() && writableCalendar() != null
+
+        override fun read(fromMillis: Long, toMillis: Long, limit: Int): CalendarStore.Read {
+            if (!hasRead()) return CalendarStore.Read.PermissionMissing
+            return try {
+                val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                android.content.ContentUris.appendId(builder, fromMillis)
+                android.content.ContentUris.appendId(builder, toMillis)
+                val projection = arrayOf(
+                    CalendarContract.Instances.TITLE,
+                    CalendarContract.Instances.BEGIN,
+                    CalendarContract.Instances.END,
+                    CalendarContract.Instances.EVENT_LOCATION,
+                    CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+                    CalendarContract.Instances.ALL_DAY,
+                )
+                val entries = mutableListOf<CalendarEntry>()
+                context.contentResolver.query(
+                    builder.build(),
+                    projection,
+                    null,
+                    null,
+                    "${CalendarContract.Instances.BEGIN} ASC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext() && entries.size < limit) {
+                        entries += CalendarEntry(
+                            title = cursor.getString(0)?.takeIf { it.isNotBlank() }
+                                ?: "(sans titre)",
+                            startMillis = cursor.getLong(1),
+                            endMillis = cursor.getLong(2),
+                            location = cursor.getString(3),
+                            calendarName = cursor.getString(4),
+                        )
+                    }
+                }
+                CalendarStore.Read.Ok(entries)
+            } catch (e: SecurityException) {
+                CalendarStore.Read.PermissionMissing
+            } catch (e: Exception) {
+                CalendarStore.Read.Error("lecture du calendrier impossible : ${e.javaClass.simpleName}")
+            }
+        }
+
+        override fun create(
+            startMillis: Long,
+            endMillis: Long,
+            title: String,
+            description: String?,
+            location: String?,
+            reminderMinutes: Int?,
+        ): ToolResult {
+            if (!hasWrite()) {
+                return ToolResult.PermissionRequired(
+                    "Pour ajouter un événement, autorise l'accès au calendrier.",
+                    "android.permission.WRITE_CALENDAR",
+                )
+            }
+            val (calendarId, calendarName) = writableCalendar()
+                ?: return ToolResult.Unavailable(
+                    "Aucun agenda inscriptible n'est configuré sur ce téléphone : " +
+                        "ajoute un compte dans l'application Calendrier, puis redemande.",
+                )
+            return try {
+                val values = android.content.ContentValues().apply {
+                    put(CalendarContract.Events.CALENDAR_ID, calendarId)
+                    put(CalendarContract.Events.TITLE, title)
+                    put(CalendarContract.Events.DTSTART, startMillis)
+                    put(CalendarContract.Events.DTEND, endMillis)
+                    put(CalendarContract.Events.EVENT_TIMEZONE, java.util.TimeZone.getDefault().id)
+                    description?.let { put(CalendarContract.Events.DESCRIPTION, it) }
+                    location?.let { put(CalendarContract.Events.EVENT_LOCATION, it) }
+                }
+                val uri = context.contentResolver.insert(
+                    CalendarContract.Events.CONTENT_URI,
+                    values,
+                ) ?: return ToolResult.Failure("Le calendrier a refusé l'enregistrement.")
+
+                if (reminderMinutes != null) {
+                    val eventId = android.content.ContentUris.parseId(uri)
+                    val reminder = android.content.ContentValues().apply {
+                        put(CalendarContract.Reminders.EVENT_ID, eventId)
+                        put(CalendarContract.Reminders.MINUTES, reminderMinutes)
+                        put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+                    }
+                    // Un rappel non ajouté ne fait pas échouer l'événement : il
+                    // est déjà créé, et le message le dira honnêtement.
+                    context.contentResolver.insert(
+                        CalendarContract.Reminders.CONTENT_URI,
+                        reminder,
+                    )
+                }
+                ToolResult.Success("Événement ajouté à l'agenda « $calendarName ».")
+            } catch (e: SecurityException) {
+                ToolResult.PermissionRequired(
+                    "Pour ajouter un événement, autorise l'accès au calendrier.",
+                    "android.permission.WRITE_CALENDAR",
+                )
+            } catch (e: Exception) {
+                ToolResult.Failure("Je n'ai pas pu créer cet événement.", e.message)
+            }
         }
     }
 

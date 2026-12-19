@@ -172,17 +172,62 @@ data class NexusSettings(
      */
     val orbDynamic: Boolean = true,
     /**
+     * Logo au centre de l'orbe : le « N » en cristal facetté, petit et
+     * translucide (≈ un quart du rayon) pour ne jamais masquer l'animation.
+     * Désactivable d'un geste dans le sélecteur d'orbe.
+     */
+    val orbLogo: Boolean = true,
+    /**
      * Catégories d'actions sensibles déjà autorisées globalement (identifiants
      * de core.agent.ActionCategory : "calls", "messages", "email",
      * "calendar"). L'autorisation est demandée une seule fois, au premier
      * essai d'une catégorie ; ensuite ses actions partent directement.
      */
     val approvedCategories: Set<String> = emptySet(),
+
+    // --- Parties 6/7 : commandes avancées et fonctions Jarvis ----------------
+
+    /** Ton des réponses : automatique (selon le contexte), formel ou détendu. */
+    val tone: ResponseTone = ResponseTone.AUTO,
+    /** Seuil d'alerte batterie en pourcentage ; null = surveillance désactivée. */
+    val batteryGuard: Int? = null,
+    /** Filtre de voix : n'obéit qu'à la voix enrôlée quand il est activé. */
+    val voiceGate: Boolean = false,
+    /** Mot-clé d'urgence (« au secours ») déclenchant l'action d'urgence. */
+    val emergencyKeyword: String = "",
+    /** Contact appelé/message sans confirmation quand le mot-clé est prononcé. */
+    val emergencyContact: String = "",
+    /** "call" ou "sms" : action d'urgence. */
+    val emergencyAction: String = "call",
+
+    // --- Agents spécialisés ---------------------------------------------------
+
+    /**
+     * Rôles spécialisés (code, débogage, plan, tests, revue, recherche) sur
+     * les commandes qui en profitent. Désactivable : le chemin précédent est
+     * alors strictement conservé.
+     */
+    val specialistsEnabled: Boolean = true,
+
+    /**
+     * Missions multi-agents (plan → réponse → vérification), déclenchées
+     * UNIQUEMENT par « mission : … ». Désactivé par défaut : trois appels IA.
+     */
+    val specialistPipeline: Boolean = false,
 )
 
 /** Commande média standard (gateway MediaControllerGateway). */
 @Serializable
 enum class MediaCommand { PLAY, PAUSE, NEXT, PREVIOUS }
+
+/**
+ * Flux de volume Android réellement adressable par Nexus.
+ * [MEDIA] = musique/vidéo, [RING] = sonnerie, [ALARM] = alarmes.
+ */
+enum class VolumeStream { MEDIA, RING, ALARM }
+
+/** Sens d'un ajustement (volume ou luminosité). */
+enum class VolumeStep { UP, DOWN }
 
 /** Résultat d'un intent local (zip : LocalIntent). */
 sealed interface LocalIntent {
@@ -203,8 +248,42 @@ sealed interface LocalIntent {
     /** Contrôle du média courant (lecture/pause/suivant/précédent). */
     data class MediaControl(val command: MediaCommand) : LocalIntent
 
+    // --- Contrôle réel du téléphone (volume, luminosité, batterie, stockage) --
+
+    /**
+     * Volume d'un flux réglé à un pourcentage explicite (« volume à 60 % »).
+     * Le pourcentage appliqué est relu après coup : Nexus annonce la valeur
+     * RÉELLE, jamais celle qu'il a demandée.
+     */
+    data class SetVolume(val stream: VolumeStream, val percent: Int) : LocalIntent
+
+    /** Volume d'un flux ajusté par crans (« monte le volume »). */
+    data class AdjustVolume(val stream: VolumeStream, val step: VolumeStep, val clicks: Int = 1) : LocalIntent
+
+    /** Coupe ou rétablit le son d'un flux (« coupe la sonnerie »). */
+    data class MuteVolume(val stream: VolumeStream, val muted: Boolean) : LocalIntent
+
+    /** Luminosité de l'écran à un pourcentage (« luminosité à 40 % »). */
+    data class SetBrightness(val percent: Int) : LocalIntent
+
+    /** Luminosité ajustée par palier (« baisse la luminosité »). */
+    data class AdjustBrightness(val step: VolumeStep) : LocalIntent
+
+    /** Niveau de batterie et état de charge (lecture seule, sans permission). */
+    data object BatteryStatus : LocalIntent
+
+    /** Espace de stockage interne disponible (lecture seule). */
+    data object StorageStatus : LocalIntent
+
     /** Événement calendrier natif (gateway CalendarLauncher). */
     data class CalendarEvent(val title: String, val startMillis: Long, val endMillis: Long) : LocalIntent
+
+    /**
+     * Lecture de l'agenda réel par CalendarContract (« qu'est-ce que j'ai
+     * demain ? »). [question] porte la période demandée ; Nexus répond avec les
+     * événements réellement lus, jamais d'un résumé inventé.
+     */
+    data class Agenda(val question: String) : LocalIntent
 
     /**
      * Alarme système à une heure absolue (« mets une alarme à 7h30 »).
@@ -229,8 +308,34 @@ sealed interface LocalIntent {
     /** Action globale d'accessibilité (retour/accueil/récents). */
     data class GlobalAction(val kind: com.nexus.assistant.core.vision.ScreenAction) : LocalIntent
 
+    /**
+     * Écran partagé : [first] et, si fournie, [second] côte à côte
+     * (« mets WhatsApp et Chrome en écran partagé »).
+     */
+    data class SplitScreen(val first: String, val second: String? = null) : LocalIntent
+
+    /** Fenêtre flottante : l'application [name] en petite fenêtre déplaçable. */
+    data class FloatingWindow(val name: String) : LocalIntent
+
+    /**
+     * Lecture et réponse aux messages d'UNE application
+     * (« vérifie les messages WhatsApp d'aujourd'hui et propose des réponses »).
+     * [instruction] conserve la consigne exacte pour le résumé ; rien n'est
+     * envoyé sans validation de l'utilisateur.
+     */
+    data class Messages(
+        val channel: com.nexus.assistant.core.messages.MessageChannel,
+        val instruction: String,
+    ) : LocalIntent
+
     /** Mission pour l'agent autonome : planifier puis enchaîner. */
     data class AgentRun(val goal: String) : LocalIntent
+
+    /**
+     * Partie 6 : commande du catalogue `QuickCommandEngine` (radio, silence,
+     * caméra, notifications, listes, fichiers, IA spécialisée…).
+     */
+    data class Quick(val command: com.nexus.assistant.core.tools.QuickCommand) : LocalIntent
 }
 
 /** Libellé d'une action pour les chips (zip : actionChipLabel). */

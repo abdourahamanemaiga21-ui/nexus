@@ -50,6 +50,18 @@ object CrashLog {
         synchronized(lock) { pending += line }
     }
 
+    /**
+     * Événement technique immédiat (échec d'enregistrement d'une clé API,
+     * Keystore abîmé...). Écrit tout de suite sur le disque : la cause exacte
+     * d'un échec doit être lisible sans provoquer de plantage. Jamais de
+     * secret ici — seulement des causes et des longueurs.
+     */
+    fun event(context: Context, line: String) {
+        val stamped = "[${stamp("HH:mm:ss.SSS")}] $line"
+        synchronized(lock) { pending += stamped }
+        runCatching { appendFiles(context, stamped + "\n") }
+    }
+
     /** Démarrage réussi : dépôt du journal sans bloquer l'interface. */
     fun flush(context: Context) {
         val text = snapshot() ?: return
@@ -72,6 +84,56 @@ object CrashLog {
 
     private fun snapshot(): String? = synchronized(lock) {
         if (pending.isEmpty()) null else pending.joinToString("\n") + "\n"
+    }
+
+    /**
+     * Journal de la session précédente, lu depuis le stockage privé. Utilisé
+     * par l'écran de diagnostic pour afficher/partager un échec sans passer
+     * par un gestionnaire de fichiers ni par logcat.
+     */
+    fun read(context: Context): String? = runCatching {
+        File(context.filesDir, FILE_NAME).takeIf { it.isFile }?.readText()
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    private fun appendFiles(context: Context, text: String) {
+        val internal = File(context.filesDir, FILE_NAME)
+        runCatching {
+            if (internal.isFile) internal.appendText(text) else internal.writeText(text)
+        }
+        runCatching { appendToDownloads(context, text) }
+    }
+
+    private fun appendToDownloads(context: Context, text: String) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = context.contentResolver
+            val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            val existing = resolver.query(
+                collection,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                arrayOf(FILE_NAME),
+                null,
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+
+            val target = existing?.let {
+                android.content.ContentUris.withAppendedId(collection, it)
+            } ?: resolver.insert(
+                collection,
+                ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                },
+            ) ?: return
+
+            resolver.openOutputStream(target, "wa")?.use { it.write(text.toByteArray()) }
+        } else {
+            val file = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                FILE_NAME,
+            )
+            if (file.isFile) file.appendText(text) else file.writeText(text)
+        }
     }
 
     private fun writeFiles(context: Context, text: String) {

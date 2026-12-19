@@ -17,6 +17,30 @@
     <!-- Phases étendues : arrière-plan (service premier plan assistant actif). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!--
+        Mode appel continu : le premier plan de type « microphone » déclare
+        honnêtement l'usage du micro pendant la conversation (exigé API 34+).
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+    <!--
+        Lecture des messages reçus (SMS) sur consigne explicite de l'utilisateur
+        (« lis mes messages d'aujourd'hui »). Aucune lecture en arrière-plan
+        permanente : l'accès n'a lieu que lors de la demande.
+    -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+
+    <!-- Calendrier : lecture des événements à venir et création directe (CalendarContract). -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+
+    <!--
+        Horloge native : Nexus programme ses alarmes et minuteurs DANS
+        l'application Horloge (AlarmClock.ACTION_SET_ALARM / ACTION_SET_TIMER),
+        qui exige cette permission normale — c'est elle qui donne accès aux
+        vraies sonneries du téléphone.
+    -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <!--
         Android 11+ : visibilité des applications installées. Sans cette
@@ -38,6 +62,25 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
 
+    <!-- Partie 6 : nouvelles commandes. -->
+    <!--
+        Photo/vidéo : Nexus n'ouvre jamais la caméra directement, il utilise
+        l'intent de l'application appareil photo (ACTION_IMAGE_CAPTURE). La
+        permission CAMERA n'est donc PAS déclarée : déclarée mais non accordée,
+        elle faisait échouer cet intent avec une SecurityException.
+    -->
+    <!-- Ringer mode / vibreur. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Luminosité : l'utilisateur autorise « modifier les réglages système ». -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Ne pas déranger : accès explicite accordé par l'utilisateur. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Recherche de fichiers/photos dans le stockage partagé. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <!--
         Android 11+ (API 30) : visibilité des packages. Sans <queries>,
         PackageManager ne voit AUCUNE application → « ouvre WhatsApp »
@@ -57,6 +100,14 @@
         <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>
         <intent><action android:name="android.intent.action.SEND" /><data android:mimeType="text/plain" /></intent>
         <intent><action android:name="android.intent.action.INSERT" /></intent>
+        <!-- Calendrier : lecture + formulaire de création. -->
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="content" android:host="com.android.calendar" /></intent>
+        <!-- Horloge native : alarmes et minuteurs (Android 11+ masque les
+             applications sans <queries>). -->
+        <intent><action android:name="android.intent.action.SET_ALARM" /></intent>
+        <intent><action android:name="android.intent.action.SET_TIMER" /></intent>
+        <intent><action android:name="android.intent.action.SHOW_ALARMS" /></intent>
+        <intent><action android:name="android.intent.action.SHOW_TIMERS" /></intent>
     </queries>
 
     <application
@@ -75,6 +126,19 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!--
+                Retour OAuth Google (Gmail) : le navigateur revient ici après
+                l'autorisation. Schéma privé à l'application, donc aucune autre
+                application ne peut intercepter le code d'autorisation.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="com.nexus.assistant.oauth"
+                    android:host="callback" />
             </intent-filter>
         </activity>
 
@@ -112,6 +176,17 @@
                 android:value="assistant" />
         </service>
 
+        <!--
+            Mode appel continu : premier plan « microphone » — le micro reste
+            ouvert (y compris pendant la synthèse) sans que le système gèle le
+            processus. Seule une action de l'utilisateur le démarre ou l'arrête.
+        -->
+        <service
+            android:name="com.nexus.assistant.voice.VoiceCallService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone" />
+
         <!-- Activation vocale : détection du mot-clé « Nexus » en continu. -->
         <service
             android:name="com.nexus.assistant.voice.WakeWordService"
@@ -121,6 +196,51 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="wake_word" />
         </service>
+
+        <!-- Partie 6 : lecture des notifications (autorisée par l'utilisateur). -->
+        <service
+            android:name="com.nexus.assistant.android.NexusNotificationListener"
+            android:exported="false"
+            android:label="Nexus"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- SMS différé : l'alarme envoie réellement le message. -->
+        <receiver
+            android:name="com.nexus.assistant.android.NexusScheduledSmsReceiver"
+            android:exported="false" />
+
+        <!-- Commande différée (« fais ça dans dix minutes »). -->
+        <receiver
+            android:name="com.nexus.assistant.android.NexusDeferredReceiver"
+            android:exported="false" />
+
+        <!-- Surveillance batterie au seuil choisi. -->
+        <receiver
+            android:name="com.nexus.assistant.android.NexusBatteryGuardReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BATTERY_LOW" />
+                <action android:name="android.intent.action.BATTERY_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+            Photos plein format : l'application appareil photo écrit dans
+            cache/nexus_photos via ce FileProvider (seul dossier exposé).
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Phases étendues : accessibilité (lecture d'écran + contrôle d'autres apps). -->
         <service

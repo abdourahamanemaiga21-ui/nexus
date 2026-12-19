@@ -9,21 +9,28 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
+import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
  * Surveillance réelle du micro pendant la synthèse vocale : un [AudioRecord]
- * lit des trames courtes, [VoiceActivityDetector] décide si l'utilisateur a
- * repris la parole, et le callback est délivré sur le thread principal.
+ * lit des trames courtes et décide si l'utilisateur a repris la parole, puis
+ * libère le micro pour que la reconnaissance démarre.
  *
  * Choix techniques assumés :
- *  - source `VOICE_RECOGNITION` (conçue pour la reconnaissance, moins sensible
- *    au bruit de fond que `MIC`) ;
- *  - annulation d'écho matérielle demandée quand l'appareil la propose
- *    ([AcousticEchoCanceler]) : sans elle, le micro entend la voix de Nexus ;
- *  - le suivi du niveau de lecture (RMS pendant la synthèse) sert de plancher
- *    adaptatif : il faut parler plus fort que Nexus pour l'interrompre, ce qui
- *    évite que la propre voix de Nexus déclenche l'arrêt.
+ *  - source `VOICE_COMMUNICATION` : conçue pour la conversation avec
+ *    annulation d'écho intégrée par le système (repli `VOICE_RECOGNITION`
+ *    si la surcouche refuse la première) ;
+ *  - annulation d'écho et suppression de bruit **réellement activées**
+ *    ([AcousticEchoCanceler], [NoiseSuppressor]) quand l'appareil les propose ;
+ *  - **plancher adaptatif** : le niveau ambiant (dont la voix de Nexus sortant
+ *    du haut-parleur) est suivi en continu par une moyenne glissante, et il
+ *    faut le dépasser franchement pour être entendu — c'est ce qui évite que
+ *    Nexus s'interrompe tout seul en s'écoutant ;
+ *  - seuil **différent pendant la lecture** ([setPlaybackActive]) : la marge
+ *    est plus large pendant que Nexus parle, plus fine au repos ;
+ *  - la parole doit durer ([MIN_SPEECH_MILLIS]) : un claquement, un
+ *    frottement ou une respiration ne coupent pas la voix.
  *
  * Aucun crash possible : toute erreur d'audio désactive simplement la
  * surveillance (le bouton STOP et le micro restent disponibles).
@@ -35,6 +42,10 @@ class AndroidBargeInMonitor(private val appContext: Context) : BargeInMonitor {
     @Volatile private var record: AudioRecord? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var running = false
+
+    /** La synthèse vocale est-elle en train de lire ? (seuil plus large). */
+    @Volatile private var playbackActive = false
+
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
 
@@ -48,8 +59,12 @@ class AndroidBargeInMonitor(private val appContext: Context) : BargeInMonitor {
         false
     }
 
+    override fun setPlaybackActive(active: Boolean) {
+        playbackActive = active
+    }
+
     @SuppressLint("MissingPermission") // l'appelant a déjà vérifié RECORD_AUDIO
-    override fun start(onSpeech: () -> Unit) {
+    override fun start(onSpeech: (VoiceGate.Features?) -> Unit) {
         if (running || !isAvailable) return
         val minBuffer = try {
             AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -58,44 +73,37 @@ class AndroidBargeInMonitor(private val appContext: Context) : BargeInMonitor {
         }
         if (minBuffer <= 0) return
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuffer * 2, FRAME_SAMPLES * 2),
-            )
-        } catch (e: Exception) {
-            null
-        }
-        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { recorder?.release() }
-            return
-        }
+        val recorder = createRecorder(minBuffer) ?: return
 
-        // Annulation d'écho / suppression de bruit si l'appareil les propose.
+        // Audio de l'interruption conservé pour l'empreinte vocale (Partie 7) :
+        // l'interruption EST la prise de parole, donc l'échantillon que Nexus
+        // possède vraiment (le moteur de reconnaissance, lui, ne donne que du
+        // texte).
+
+        // Annulation d'écho / suppression de bruit : la vraie activation, sans
+        // condition trompeuse. Un effet refusé est simplement relâché.
         try {
-            echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.also {
-                if (it.enabled) it.enabled = true else null
+            echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.also { canceler ->
+                canceler.enabled = true
             }
-            noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.also {
-                if (it.enabled) it.enabled = true else null
+            noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.also { suppressor ->
+                suppressor.enabled = true
             }
         } catch (_: Exception) {
-            // Effets indisponibles : la détection par niveau prend le relais.
+            // Effets indisponibles : le seuil adaptatif prend le relais.
         }
 
         record = recorder
         running = true
-        val detector = VoiceActivityDetector()
         thread = Thread {
             val buffer = ShortArray(FRAME_SAMPLES)
-            val start = System.currentTimeMillis()
-            // Plancher adaptatif : niveau moyen de ce que le micro entend
-            // (ici, principalement la voix de Nexus) sur les premières trames.
-            var floor = 0f
+            // Plancher de bruit : initialisé par un court amorçage, puis suivi en continu.
+            var floor = FLOOR_SEED
             var frames = 0
+            var speechSince = -1L
+            // Trames de la prise de parole en cours (empreinte vocale).
+            val captured = ArrayList<FloatArray>()
+            val start = System.currentTimeMillis()
             try {
                 recorder.startRecording()
                 while (running) {
@@ -103,19 +111,44 @@ class AndroidBargeInMonitor(private val appContext: Context) : BargeInMonitor {
                     if (read <= 0) continue
                     val rms = rms(buffer, read)
                     frames++
-                    val played = frames <= FLOOR_FRAMES
-                    if (played) {
-                        floor = if (frames == 1) rms else floor * 0.8f + rms * 0.2f
+                    val now = System.currentTimeMillis() - start
+
+                    if (frames <= WARMUP_FRAMES) {
+                        // Amorçage : on mesure ce que le micro entend vraiment
+                        // ici (bruit de fond + début de la voix de Nexus).
+                        floor = max(floor, rms)
                         continue
                     }
-                    // Il faut dépasser à la fois le seuil absolu et le niveau
-                    // ambiant (voix de Nexus) pour être considéré comme parlant.
-                    val effective = if (rms > floor * ECHO_RATIO) rms else 0f
-                    val now = System.currentTimeMillis() - start
-                    if (detector.update(effective, now)) {
-                        running = false
-                        main.post(onSpeech)
-                        return@Thread
+
+                    // Marge requise : plus large pendant la lecture TTS (la voix
+                    // sortante passe par le micro même avec l'annulation d'écho).
+                    val ratio = if (playbackActive) PLAYBACK_RATIO else IDLE_RATIO
+                    val loud = rms > ABSOLUTE_MIN && rms > floor * ratio
+
+                    if (loud) {
+                        if (speechSince < 0L) speechSince = now
+                        // L'empreinte se construit sur l'audio réellement capté
+                        // depuis le début de la prise de parole.
+                        if (captured.size < MAX_CAPTURE_FRAMES) {
+                            captured += FloatArray(read) { i -> buffer[i] / 32768f }
+                        }
+                        if (now - speechSince >= MIN_SPEECH_MILLIS) {
+                            running = false
+                            val features = runCatching {
+                                VoiceGate.features(joinCaptured(captured), SAMPLE_RATE)
+                            }.getOrNull()
+                            main.post { onSpeech(features) }
+                            return@Thread
+                        }
+                    } else {
+                        speechSince = -1L
+                        captured.clear()
+                        // Le plancher suit lentement l'ambiance : un bruit
+                        // durablement plus fort (ventilo, ventilateur) ne
+                        // déclenche pas l'interruption, une voix si.
+                        floor = if (rms < floor) floor * 0.96f + rms * 0.04f
+                        else floor * 0.995f + rms * 0.005f
+                        floor = floor.coerceAtLeast(FLOOR_SEED)
                     }
                 }
             } catch (_: Exception) {
@@ -126,10 +159,41 @@ class AndroidBargeInMonitor(private val appContext: Context) : BargeInMonitor {
         }.also { it.name = "nexus-bargein"; it.start() }
     }
 
+    /**
+     * Crée l'AudioRecord : `VOICE_COMMUNICATION` d'abord (annulation d'écho du
+     * système), puis `VOICE_RECOGNITION` en repli, puis le micro brut.
+     */
+    @SuppressLint("MissingPermission")
+    private fun createRecorder(minBuffer: Int): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+        )
+        for (source in sources) {
+            val candidate = try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    max(minBuffer * 2, FRAME_SAMPLES * 2),
+                )
+            } catch (_: Exception) {
+                null
+            }
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                return candidate
+            }
+            runCatching { candidate?.release() }
+        }
+        return null
+    }
+
     override fun stop() {
         val wasRunning = running
         running = false
-        thread?.let { runCatching { it.join(120) } }
+        thread?.let { runCatching { it.join(150) } }
         thread = null
         if (wasRunning) releaseAudio()
     }
@@ -147,6 +211,18 @@ class AndroidBargeInMonitor(private val appContext: Context) : BargeInMonitor {
         noiseSuppressor = null
     }
 
+    /** Concatène les trames captées en un seul échantillon mono. */
+    private fun joinCaptured(frames: List<FloatArray>): FloatArray {
+        val total = frames.sumOf { it.size }
+        val out = FloatArray(total)
+        var offset = 0
+        for (frame in frames) {
+            frame.copyInto(out, offset)
+            offset += frame.size
+        }
+        return out
+    }
+
     /** RMS normalisé 0..1 d'une trame PCM 16 bits. */
     private fun rms(buffer: ShortArray, length: Int): Float {
         var sum = 0.0
@@ -159,11 +235,29 @@ class AndroidBargeInMonitor(private val appContext: Context) : BargeInMonitor {
 
     private companion object {
         const val SAMPLE_RATE = 16_000
+
         /** ~20 ms de trame : réactivité de l'interruption. */
         const val FRAME_SAMPLES = 320
-        /** Trames servant à mesurer le niveau ambiant (voix de Nexus). */
-        const val FLOOR_FRAMES = 8
-        /** Marge au-dessus du niveau ambiant pour valider une voix humaine. */
-        const val ECHO_RATIO = 2.2f
+
+        /** Trames d'amorçage servant à mesurer le niveau réel du lieu. */
+        const val WARMUP_FRAMES = 12
+
+        /** Parole soutenue minimale avant de conclure « il parle ». */
+        const val MIN_SPEECH_MILLIS = 240L
+
+        /** Marge au-dessus du plancher pendant que Nexus parle (écho résiduel). */
+        const val PLAYBACK_RATIO = 2.4f
+
+        /** Marge au repos : plus fine, l'utilisateur n'a pas à crier. */
+        const val IDLE_RATIO = 1.7f
+
+        /** Niveau minimal absolu : un silence numérique ne déclenche rien. */
+        const val ABSOLUTE_MIN = 0.008f
+
+        /** Plancher de départ (bruit de fond très calme). */
+        const val FLOOR_SEED = 0.004f
+
+        /** ~2 s d'audio conservés pour l'empreinte vocale (mémoire bornée). */
+        const val MAX_CAPTURE_FRAMES = 100
     }
 }

@@ -57,21 +57,38 @@ class GeminiProvider(
 
         val body = buildRequestBody(request)
         return withContext(Dispatchers.IO) {
-            try {
-                val exchange = http ?: HttpExchange { key0, body0, timeout0 -> rawExchange(key0, body0, timeout0) }
-                mapHttp(exchange.exchange(key, body, timeoutMillis))
-            } catch (e: TimeoutCancellationException) {
-                AiResult.failure(AIError.TIMEOUT, id)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: SocketTimeoutException) {
-                AiResult.failure(AIError.TIMEOUT, id)
-            } catch (e: UnknownHostException) {
-                AiResult.failure(AIError.NO_NETWORK, id)
-            } catch (e: IOException) {
-                AiResult.failure(AIError.NO_NETWORK, id)
-            } catch (e: Exception) {
-                AiResult.failure(AIError.UNKNOWN, id)
+            // Deux reprises automatiques sur les pannes passagères (5xx,
+            // connexion coupée, délai) AVANT de conclure quoi que ce soit :
+            // c'est ce qui évite le faux « IA hors ligne ».
+            AiRetry.withRetries(
+                // Les reprises tiennent dans la moitié du budget du fournisseur :
+                // au-delà, c'est l'orchestrateur qui bascule sur un autre moteur.
+                budgetMillis = (timeoutMillis / 2).coerceAtLeast(1_500),
+                shouldRetry = { wire -> wire == null || AiRetry.isTransientCode(wire.code) },
+                onIOException = { null },
+            ) { _ ->
+                val exchange = http
+                    ?: HttpExchange { key0, body0, timeout0 -> rawExchange(key0, body0, timeout0) }
+                try {
+                    exchange.exchange(key, body, timeoutMillis)
+                } catch (e: SocketTimeoutException) {
+                    null
+                } catch (e: UnknownHostException) {
+                    null
+                } catch (e: IOException) {
+                    null
+                } catch (e: Exception) {
+                    null
+                }
+            }.let { wire ->
+                when {
+                    wire != null -> mapHttp(wire)
+                    // Le service n'a pas répondu : « hors ligne » UNIQUEMENT si
+                    // le réseau est vraiment absent. Sinon, c'est le service
+                    // qui est injoignable — jamais la connexion de l'utilisateur.
+                    network?.isOnline() == false -> AiResult.failure(AIError.NO_NETWORK, id)
+                    else -> AiResult.failure(AIError.CONNECTION_FAILED, id)
+                }
             }
         }
     }

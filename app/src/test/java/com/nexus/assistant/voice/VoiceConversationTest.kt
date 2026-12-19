@@ -77,9 +77,9 @@ class VoiceConversationTest {
     private class FakeBargeIn(override val isAvailable: Boolean = true) : BargeInMonitor {
         var starts: Int = 0
         var stops: Int = 0
-        private var onSpeech: (() -> Unit)? = null
+        private var onSpeech: ((VoiceGate.Features?) -> Unit)? = null
 
-        override fun start(onSpeech: () -> Unit) {
+        override fun start(onSpeech: (VoiceGate.Features?) -> Unit) {
             starts++
             this.onSpeech = onSpeech
         }
@@ -91,8 +91,11 @@ class VoiceConversationTest {
 
         override fun dispose() = Unit
 
-        /** L'utilisateur se met à parler. */
-        fun userSpeaks() = onSpeech?.invoke()
+        /**
+         * L'utilisateur se met à parler.
+         * [features] simule l'empreinte vocale captée (Partie 7).
+         */
+        fun userSpeaks(features: VoiceGate.Features? = null) = onSpeech?.invoke(features)
 
         val monitoring: Boolean get() = onSpeech != null
     }
@@ -242,23 +245,25 @@ class VoiceConversationTest {
     }
 
     @Test
-    fun `deux silences consecutifs terminent la conversation`() = runTest {
+    fun `les silences ne terminent jamais la conversation continue`() = runTest {
         val h = build()
         h.session.startConversation()
         advanceUntilIdle()
         assertEquals(VoiceState.LISTENING, h.session.state.value)
 
-        // Premier silence : une relance.
-        h.speech.emit(VoiceEvent.SttError("Aucune parole détectée.", noSpeech = true))
-        advanceUntilIdle()
-        assertEquals(VoiceState.LISTENING, h.session.state.value)
+        // Silence intelligent du tour : le moteur ne rend rien, l'écoute repart.
+        repeat(5) {
+            h.speech.emit(VoiceEvent.SttError("Aucune parole détectée.", noSpeech = true))
+            advanceUntilIdle()
+            assertTrue(h.session.conversation.value)
+            assertEquals(VoiceState.LISTENING, h.session.state.value)
+        }
+        // Cinq silences = cinq relances : le mode appel ne s'éteint pas tout seul.
+        assertTrue(h.speech.started >= 6)
 
-        // Deuxième silence : on rend la main (jamais de boucle d'écoute).
-        h.speech.emit(VoiceEvent.SttError("Aucune parole détectée.", noSpeech = true))
-        advanceUntilIdle()
-        assertEquals(VoiceState.IDLE, h.session.state.value)
+        // Seul l'utilisateur arrête la conversation.
+        h.session.stopConversation()
         assertFalse(h.session.conversation.value)
-        assertTrue(h.session.error.value?.contains("rien entendu") == true)
     }
 
     @Test

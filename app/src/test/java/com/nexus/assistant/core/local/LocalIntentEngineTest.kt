@@ -40,12 +40,49 @@ class LocalIntentEngineTest {
 
     @Test
     fun `salut, merci, stop, aide, qui es-tu`() {
-        assertEqualsIgnoringCase("Nexus en ligne. Je t'écoute.", reply("salut"))
+        assertEqualsIgnoringCase("Salut ! Je t'écoute.", reply("salut"))
         assertEqualsIgnoringCase("Avec plaisir.", reply("merci"))
         assertTrue(LocalIntentEngine.match("stop", fr) is LocalIntent.Stop)
         assertNotNull(reply("qui es-tu ?"))
         assertTrue(reply("aide").contains("Essaie"))
         assertTrue(reply("help", en).contains("Try"))
+    }
+
+    @Test
+    fun `salutation - jamais de reponse agenda ou cle sur un simple bonjour`() {
+        listOf("salut", "bonjour", "bonsoir", "coucou", "hello", "hey", "hi").forEach { greeting ->
+            val hit = LocalIntentEngine.match(greeting, fr)
+            assertTrue("$greeting doit être une réponse locale", hit is LocalIntent.Reply)
+            val text = (hit as LocalIntent.Reply).text.lowercase()
+            assertTrue("$greeting → « $text » ne doit pas parler d'agenda", !text.contains("agenda"))
+            assertTrue("$greeting → « $text » ne doit pas réclamer de clé", !text.contains("clé"))
+            assertTrue("$greeting → « $text » ne doit pas parler d'API", !text.contains("api"))
+        }
+        // Petit-talk seul : une vraie réponse, pas le cloud.
+        assertTrue(LocalIntentEngine.match("salut, ça va ?", fr) is LocalIntent.Reply)
+        assertTrue(LocalIntentEngine.match("ça va ?", fr) is LocalIntent.Reply)
+        assertTrue(LocalIntentEngine.match("how are you?", en) is LocalIntent.Reply)
+    }
+
+    @Test
+    fun `salutation suivie d'une commande - la commande est executee`() {
+        // « ouvre WhatsApp » est une ouverture d'app installée : le type
+        // attendu est OpenApp, jamais une réponse de salutation.
+        assertTrue(LocalIntentEngine.match("salut, ouvre WhatsApp", fr) is LocalIntent.OpenApp)
+        // Une commande à action locale garde son action : la salutation est
+        // simplement ignorée, pas substituée.
+        val hit = LocalIntentEngine.match("salut, mets un minuteur de 5 minutes", fr)
+        assertTrue(hit is LocalIntent.Reply)
+        val actions = (hit as LocalIntent.Reply).actions
+        assertTrue("La commande doit être conservée", actions.any { it is ClientAction.Timer })
+    }
+
+    @Test
+    fun `ma journee racontee n'est pas une consultation d'agenda`() {
+        val hit = LocalIntentEngine.match("salut, ma journée était dure", fr)
+        assertTrue("Une phrase de vie ne doit pas déclencher l'agenda", hit !is LocalIntent.Agenda)
+        assertTrue(LocalIntentEngine.match("qu'est-ce que j'ai demain ?", fr) is LocalIntent.Agenda)
+        assertTrue(LocalIntentEngine.match("mon agenda", fr) is LocalIntent.Agenda)
     }
 
     private fun reply(text: String, locale: Locale = fr): String {

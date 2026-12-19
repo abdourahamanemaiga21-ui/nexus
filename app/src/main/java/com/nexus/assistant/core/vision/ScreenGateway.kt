@@ -16,6 +16,16 @@ interface ScreenGateway {
     /** Nom de l'application affichée à l'écran, ou null. */
     fun currentAppName(): String?
 
+    /**
+     * Identifiant (package) de l'application affichée à l'écran, ou null.
+     *
+     * Sert à NE JAMAIS injecter l'écran de Nexus lui-même dans le contexte
+     * envoyé à l'IA : sinon Nexus relit sa propre conversation, y retrouve un
+     * ancien message (par exemple sur l'accès au calendrier) et le répète à
+     * chaque question — la boucle « il n'a pas accès à l'agenda ».
+     */
+    fun currentPackageName(): String? = null
+
     /** Texte visible à l'écran (tronqué à [maxChars]), ou null. */
     fun readScreenText(maxChars: Int = 1500): String?
 
@@ -29,4 +39,4 @@ interface ScreenGateway {
     fun globalAction(kind: ScreenAction): Boolean
 }
 
-enum class ScreenAction { BACK, HOME, RECENTS }
+enum class ScreenAction { BACK, HOME, RECENTS, /** Verrouillage de l'écran (Android 9+, accessibilité uniquement). */ LOCK }

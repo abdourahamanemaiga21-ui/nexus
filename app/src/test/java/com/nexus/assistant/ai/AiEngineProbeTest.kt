@@ -144,7 +144,12 @@ class AiEngineProbeTest {
 
         assertFalse(probe.ok)
         assertEquals(AIError.HTTP, probe.error)
-        assertEquals(listOf("k-groq"), http.keys)
+        // Seule la clé de Groq est utilisée : aucune bascule vers Gemini. La
+        // panne 500 étant passagère, le même moteur est réessayé (AiRetry) —
+        // c'est justement ce qui évite un faux « hors ligne » —, mais jamais
+        // un autre moteur.
+        assertEquals(listOf("k-groq"), http.keys.distinct())
+        assertEquals(AiRetry.MAX_ATTEMPTS, http.keys.size)
     }
 
     @Test

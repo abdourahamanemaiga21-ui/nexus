@@ -22,6 +22,7 @@ import com.nexus.assistant.ai.ProbeState
 import com.nexus.assistant.ai.prompts.NexusPrompts
 import com.nexus.assistant.android.AndroidActionExecutor
 import com.nexus.assistant.android.ConnectionStatus
+import com.nexus.assistant.android.NexusQuickAndroid
 import com.nexus.assistant.android.NetworkStatusSource
 import com.nexus.assistant.core.ToolResult
 import com.nexus.assistant.core.agent.ActionCategory
@@ -30,11 +31,21 @@ import com.nexus.assistant.core.agent.AgentPlanParser
 import com.nexus.assistant.core.agent.AgentRunner
 import com.nexus.assistant.core.agent.AiDirective
 import com.nexus.assistant.core.agent.ConfirmationGate
+import com.nexus.assistant.core.agent.Specialist
+import com.nexus.assistant.core.agent.SpecialistPipeline
+import com.nexus.assistant.core.agent.SpecialistRegistry
+import com.nexus.assistant.core.agent.SpecialistRouter
+import com.nexus.assistant.core.agent.SpecialistRunner
 import com.nexus.assistant.core.tools.ActionParsers
+import com.nexus.assistant.core.tools.AiTaskKind
+import com.nexus.assistant.core.tools.HistoryReport
 import com.nexus.assistant.core.tools.PermissionMessages
+import com.nexus.assistant.core.tools.QuickCommand
+import com.nexus.assistant.core.tools.ScamDetector
 import com.nexus.assistant.core.local.ChatLine
 import com.nexus.assistant.core.local.ClientAction
 import com.nexus.assistant.core.local.CoreState
+import com.nexus.assistant.core.local.HousekeepingNotice
 import com.nexus.assistant.core.local.Locale
 import com.nexus.assistant.core.local.LocalIntent
 import com.nexus.assistant.core.local.LocalIntentEngine
@@ -46,7 +57,10 @@ import com.nexus.assistant.core.local.VoiceMode
 import com.nexus.assistant.core.local.VoiceSessionMode
 import com.nexus.assistant.core.local.WeatherClient
 import com.nexus.assistant.core.local.chipLabel
+import com.nexus.assistant.core.vision.CaptureKind
+import com.nexus.assistant.core.vision.CodeScanner
 import com.nexus.assistant.core.vision.ScreenGateway
+import com.nexus.assistant.core.web.WebText
 import com.nexus.assistant.ui.orb.OrbPalettes
 import com.nexus.assistant.ui.orb.OrbStyles
 import com.nexus.assistant.ui.vocal.AiHealth
@@ -58,8 +72,10 @@ import com.nexus.assistant.voice.VoiceChatBridge
 import com.nexus.assistant.voice.VoiceSession
 import com.nexus.assistant.voice.VoiceState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +95,19 @@ class NexusViewModel(
     private val engines: AiEngineRegistry? = null,
     private val executor: AndroidActionExecutor? = null,
     private val screen: ScreenGateway? = null,
+    /**
+     * Lecture des messages (SMS natif, Gmail OAuth, WhatsApp accessibilité).
+     * Null en tests : l'action est dite indisponible, jamais simulée.
+     */
+    private val messageReader: com.nexus.assistant.core.messages.MessageReader? = null,
+    /** Envoi des réponses proposées, APRÈS validation explicite. */
+    private val replySender: com.nexus.assistant.core.messages.ReplySender? = null,
+    /**
+     * Compte Gmail (OAuth) : identifiant client + jeton de rafraîchissement,
+     * stockés chiffrés. C'est ce qui permet à Nexus de lire les e-mails en
+     * arrière-plan par l'API officielle, sans ouvrir l'application Gmail.
+     */
+    private val gmailAccount: com.nexus.assistant.android.AndroidMessages.GoogleAccountStore? = null,
     tts: TTSManager? = null,
     speechEngine: SpeechEngine? = null,
     /** Source d'état réseau (écran vocal). Null → considéré en ligne (tests). */
@@ -87,7 +116,34 @@ class NexusViewModel(
     bargeIn: com.nexus.assistant.voice.BargeInMonitor = com.nexus.assistant.voice.NoBargeInMonitor,
     /** Une clé du fournisseur IA est-elle configurée ? (pastille verte). */
     private val aiConfigured: () -> Boolean = { false },
+    /**
+     * Partie 6 : exécution Android des nouvelles commandes (radio, silence,
+     * caméra, notifications, fichiers, verrouillage, SMS différé, devises).
+     * Null en tests : chaque commande qui en dépend est dite indisponible.
+     */
+    private val quick: NexusQuickAndroid? = null,
+    /**
+     * Partie 7 : enrôlement de la voix. Null en tests JVM : les réglages
+     * restent modifiables, les fonctions dépendantes sont dites indisponibles.
+     */
+    private val voiceSampler: com.nexus.assistant.voice.VoiceSampler? = null,
 ) : ViewModel(), VoiceChatBridge {
+
+    // --- Agents spécialisés -----------------------------------------------------
+
+    /** Registre des rôles (mission, compétences, droits d'outils). */
+    private val specialists = SpecialistRegistry()
+
+    /**
+     * Exécution d'un tour spécialiste. La lambda lit [ai] à chaque appel : la
+     * chaîne IA est reconstruite quand le moteur principal, une clé ou un
+     * modèle change, le runner ne garde donc aucune référence périmée.
+     */
+    private val specialistRunner = SpecialistRunner(orchestrator = { ai }, registry = specialists)
+
+    /** Coordination plan → réponse → vérification (missions explicites). */
+    private val specialistPipeline = SpecialistPipeline(runner = specialistRunner)
+
 
     data class UiState(
         val settings: NexusSettings = NexusSettings(),
@@ -117,6 +173,12 @@ class NexusViewModel(
         val orbPicker: Boolean = false,
         /** Messages écrits mais pas encore traités (Nexus occupé ou IA en panne). */
         val pending: Int = 0,
+        /**
+         * Photo demandée par une commande (« scanne ce document ») : l'écran
+         * ouvre la caméra dès qu'il voit cette valeur, puis la demande est
+         * remise à null.
+         */
+        val captureRequest: CaptureKind? = null,
     ) {
         val lastMessage: ChatLine? get() = messages.lastOrNull()
     }
@@ -127,9 +189,28 @@ class NexusViewModel(
     private val _timers = MutableStateFlow<List<com.nexus.assistant.core.local.TimerItem>>(emptyList())
     val timers: StateFlow<List<com.nexus.assistant.core.local.TimerItem>> = _timers.asStateFlow()
 
+    /**
+     * Mode appel continu : branché par l'application sur [VoiceCallService],
+     * pour que le micro soit déclaré ouvert (premier plan « microphone ») tant
+     * que la conversation dure — et seulement là.
+     */
+    var onCallService: ((Boolean) -> Unit)? = null
+
     val voice: VoiceSession? = speechEngine?.let { engine ->
         tts?.let { manager ->
-            VoiceSession(engine, VoiceGateTts(manager) { shouldSpeakVoiceTurn() }, this, bargeIn)
+            VoiceSession(
+                speechEngine = engine,
+                tts = VoiceGateTts(manager) { shouldSpeakVoiceTurn() },
+                bridge = this,
+                bargeIn = bargeIn,
+                onCallActive = { active -> onCallService?.invoke(active) },
+                // Une erreur interne de la voix ne doit jamais fermer
+                // l'application : elle est journalisée et annoncée.
+                onInternalError = { error -> recoverFromInternalError(error) },
+                // Partie 7 : filtrage par la voix (reglable, désactivé par défaut).
+                voiceGateEnabled = { store.snapshot.settings.voiceGate },
+                voiceProfile = { store.snapshot.voiceProfile },
+            )
         }
     }
 
@@ -139,6 +220,12 @@ class NexusViewModel(
 
     /** Niveau micro 0..1 (RMS STT) : fait respirer l'orbe de l'écran vocal. */
     val voiceLevel: StateFlow<Float> = voice?.level ?: MutableStateFlow(0f)
+
+    /** Une empreinte vocale est-elle enregistrée ? (réglages) */
+    fun isVoiceEnrolled(): Boolean = store.snapshot.voiceProfile != null
+
+    /** L'enrôlement vocal est-il possible sur cet appareil ? */
+    fun canEnrollVoice(): Boolean = voiceSampler?.isAvailable == true
 
     /** État réseau réel, branché sur la pastille de connexion de l'écran vocal. */
     val connection: StateFlow<ConnectionStatus> =
@@ -157,6 +244,22 @@ class NexusViewModel(
      * POURQUOI l'IA ne répond pas au lieu d'annoncer un « hors ligne » faux
      * alors que la connexion Internet fonctionne.
      */
+    /**
+     * Moteur IA qui a RÉELLEMENT servi la dernière réponse (« Google Gemini »,
+     * « Groq (Llama) (repli) »…). Affiché discrètement : l'utilisateur voit
+     * lequel de ses fournisseurs travaille, et quand la cascade a basculé.
+     */
+    private val _aiEngineUsed = MutableStateFlow<String?>(null)
+    val aiEngineUsed: StateFlow<String?> = _aiEngineUsed.asStateFlow()
+
+    /**
+     * Dernière intention réellement reconnue depuis le démarrage (« Agenda »,
+     * « OpenApp », « IA (cloud) »…). Sert à l'écran de diagnostic : on voit
+     * pourquoi Nexus a répondu, au lieu de deviner.
+     */
+    private val _lastIntent = MutableStateFlow<String?>(null)
+    val lastIntent: StateFlow<String?> = _lastIntent.asStateFlow()
+
     private val _aiIssue = MutableStateFlow(AiIssue.NONE)
     val aiIssue: StateFlow<AiIssue> = _aiIssue.asStateFlow()
 
@@ -167,6 +270,10 @@ class NexusViewModel(
      */
     private val _aiTests = MutableStateFlow<Map<String, ProbeState>>(emptyMap())
     val aiTests: StateFlow<Map<String, ProbeState>> = _aiTests.asStateFlow()
+
+    /** Incrémenté à chaque écriture de clé réussie : força la relecture. */
+    private val _keyRevision = MutableStateFlow(0)
+    val keyRevision: StateFlow<Int> = _keyRevision.asStateFlow()
 
     var onFeedback: ((String) -> Unit)? = null
     var onTimerExpired: ((String) -> Unit)? = null
@@ -194,6 +301,13 @@ class NexusViewModel(
     var onAssistantService: ((Boolean) -> Unit)? = null
     var onWakeWordService: ((Boolean) -> Unit)? = null
     var onShareChat: (() -> Unit)? = null
+
+    /**
+     * Erreur interne inattendue (au lieu de laisser mourir le processus) :
+     * l'application branche ici l'écriture du journal de plantage, pour que
+     * la cause exacte soit lisible dans `Download/nexus-crash.txt`.
+     */
+    var onInternalError: ((Throwable) -> Unit)? = null
 
     private val confirmGate = ConfirmationGate()
 
@@ -360,6 +474,86 @@ class NexusViewModel(
     fun setSmartOffline(on: Boolean) = patchSettings { it.copy(smartOffline = on) }
 
     /**
+     * Agents spécialisés : code, débogage, revue, tests, plan et recherche
+     * passent par un rôle dédié. Désactivé, le prompt de tâche précédent est
+     * repris tel quel (aucune régression).
+     */
+    fun setSpecialistsEnabled(on: Boolean) = patchSettings { it.copy(specialistsEnabled = on) }
+
+    /**
+     * Missions multi-agents (« mission : … ») : plan, réponse, vérification.
+     * Trois appels IA, donc désactivé par défaut.
+     */
+    fun setSpecialistPipeline(on: Boolean) = patchSettings { it.copy(specialistPipeline = on) }
+
+    // --- Partie 7 : fonctions Jarvis -----------------------------------------
+
+    /** Filtrage par la voix de l'utilisateur (nécessite un enrôlement). */
+    fun setVoiceGate(on: Boolean) = patchSettings { it.copy(voiceGate = on) }
+
+    /** Contour d'urgence : « au secours » déclenche appel ou SMS sans confirmation. */
+    fun setEmergencyKeyword(keyword: String) = patchSettings { it.copy(emergencyKeyword = keyword.trim()) }
+    fun setEmergencyContact(contact: String) = patchSettings { it.copy(emergencyContact = contact.trim()) }
+    fun setEmergencyAction(action: String) = patchSettings { it.copy(emergencyAction = action) }
+
+    /** Ton des réponses : automatique, formel (travail) ou décontracté. */
+    fun setTone(tone: com.nexus.assistant.core.local.ResponseTone) = patchSettings { it.copy(tone = tone) }
+
+    /** Surveillance batterie au seuil donné (null = désactivée). */
+    fun setBatteryGuard(threshold: Int?) = patchSettings {
+        it.copy(batteryGuard = threshold?.coerceIn(1, 100))
+    }
+
+    /**
+     * Enrôle la voix de l'utilisateur : trois courtes prises de parole, puis
+     * une empreinte moyenne. Le micro est pris uniquement pendant cette
+     * capture ; l'échec est dit tel quel, jamais contourné par un profil vide.
+     */
+    fun enrollVoice() {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        val sampler = voiceSampler
+        if (sampler == null || !sampler.isAvailable) {
+            feedback(if (fr) "Micro indisponible pour l'enrôlement" else "Microphone unavailable for enrolment")
+            return
+        }
+        launchSafely {
+            val samples = withContext(Dispatchers.IO) {
+                buildList {
+                    repeat(ENROLL_SAMPLES) { add(sampler.capture(ENROLL_SECONDS)) }
+                }.filterNotNull()
+            }
+            val profile = com.nexus.assistant.voice.VoiceGate.enroll(samples, ENROLL_SAMPLE_RATE)
+            if (profile == null) {
+                addAssistant(
+                    if (fr) "Je n'ai pas pu enregistrer ta voix : parle clairement, sans bruit autour, puis réessaie."
+                    else "I couldn't record your voice: speak clearly, away from noise, then try again.",
+                    fromVoice = false,
+                )
+            } else {
+                store.saveVoiceProfile(profile)
+                _ui.update { it.copy(settings = store.snapshot.settings) }
+                addAssistant(
+                    if (fr) {
+                        "Ta voix est enregistrée (${profile.samples} prises). Active le filtre vocal dans Réglages pour " +
+                            "que les autres voix ne m'interrompent plus."
+                    } else {
+                        "Your voice is enrolled (${profile.samples} samples). Turn on the voice filter in Settings so " +
+                            "other voices no longer interrupt me."
+                    },
+                    fromVoice = false,
+                )
+            }
+        }
+    }
+
+    /** Efface l'empreinte vocale (et désactive le filtre qui en dépend). */
+    fun clearVoiceProfile() {
+        store.saveVoiceProfile(null)
+        patchSettings { it.copy(voiceGate = false) }
+        feedback(if (store.snapshot.settings.locale == Locale.FR) "Profil vocal effacé" else "Voice profile cleared")
+    }
+
+    /**
      * Rafraîchit l'état réseau à la demande (icône de l'écran vocal) et
      * réessaie les messages gardés : l'icône devient un vrai bouton « Réessayer ».
      */
@@ -383,11 +577,22 @@ class NexusViewModel(
         rebuildAi()
     }
 
-    /** Enregistre la clé d'un moteur (chiffrée). False si le stockage refuse. */
+    /**
+     * Enregistre la clé d'un moteur (chiffrée). False si le stockage refuse.
+     *
+     * [keyRevision] change à chaque écriture réussie : l'écran des réglages
+     * relit alors l'état réel des moteurs. Sans ce signal, la fiche continuait
+     * d'afficher « Aucune clé » après un enregistrement réussi — la clé
+     * semblait ne pas être enregistrée alors qu'elle l'était.
+     */
     fun saveAiKey(engineId: String, apiKey: String): Boolean {
         val saved = engines?.saveKey(engineId, apiKey) ?: false
         if (saved) {
+            // Nouvelle clé : les rappels redeviennent utiles si elle échoue.
+            keyHintShown = false
+            connectionNoticeShown = false
             rebuildAi()
+            _keyRevision.update { it + 1 }
             feedback(if (store.snapshot.settings.locale == Locale.FR) "Clé enregistrée" else "Key saved")
         }
         return saved
@@ -396,6 +601,35 @@ class NexusViewModel(
     fun clearAiKey(engineId: String) {
         engines?.clearKey(engineId)
         rebuildAi()
+        _keyRevision.update { it + 1 }
+    }
+
+    // --- Compte Gmail (Partie 4) -------------------------------------------
+
+    /** Un accès Gmail est-il configuré ? (section « Compte Gmail » des réglages). */
+    fun isGmailConfigured(): Boolean = gmailAccount?.configured == true
+
+    /**
+     * Enregistre l'accès Gmail (identifiant client OAuth + jeton de
+     * rafraîchissement fournis par l'utilisateur). Les deux valeurs sont
+     * chiffrées avant stockage, comme les clés IA.
+     */
+    fun saveGmailAccount(clientId: String, refreshToken: String): Boolean {
+        val account = gmailAccount ?: return false
+        if (clientId.isBlank() || refreshToken.isBlank()) return false
+        return try {
+            account.saveClientId(clientId.trim())
+            account.saveRefreshToken(refreshToken.trim())
+            feedback(if (store.snapshot.settings.locale == Locale.FR) "Compte Gmail enregistré" else "Gmail account saved")
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun clearGmailAccount() {
+        gmailAccount?.clear()
+        feedback(if (store.snapshot.settings.locale == Locale.FR) "Compte Gmail oublié" else "Gmail account removed")
     }
 
     /** Modèle personnalisé d'un moteur (vide = modèle par défaut du catalogue). */
@@ -417,6 +651,16 @@ class NexusViewModel(
     }
 
     /**
+     * Libellé affichable du moteur qui a RÉELLEMENT répondu. La mention
+     * « repli » n'apparaît que si le moteur choisi a échoué et qu'un autre a
+     * pris la main : l'utilisateur voit d'où vient la réponse, sans bruit.
+     */
+    private fun engineLabel(providerId: String, usedFallback: Boolean): String {
+        val label = engines?.engines?.firstOrNull { it.id == providerId }?.label ?: providerId
+        return if (usedFallback) "$label (repli)" else label
+    }
+
+    /**
      * Enregistre l'issue RÉELLE d'un appel IA : cause précise + santé
      * constatée. Point unique de vérité, pour que l'écran vocal et les
      * réglages ne racontent jamais deux versions différentes du même échec.
@@ -426,6 +670,8 @@ class NexusViewModel(
             is AiResult.Success -> {
                 _aiHealth.value = if (result.reply.usedFallback) AiHealth.DEGRADED else AiHealth.OK
                 _aiIssue.value = AiIssue.NONE
+                // Indicateur discret : OÙ la réponse a réellement été obtenue.
+                _aiEngineUsed.value = engineLabel(result.reply.provider, result.reply.usedFallback)
             }
             is AiResult.Failure -> {
                 _aiIssue.value = aiIssueOf(result.error)
@@ -500,6 +746,8 @@ class NexusViewModel(
         // STOP = arrêt franc : les messages en file ne partent pas tout seuls.
         queuedTurns.clear()
         outbox.clear()
+        outboxRetryJob?.cancel()
+        outboxRetryJob = null
         lastOutboxAttempt = 0L
         _ui.update { it.copy(busy = false, core = CoreState.IDLE, pending = 0) }
     }
@@ -509,6 +757,9 @@ class NexusViewModel(
         patchSettings { it.copy(orbStyle = style.coerceIn(0, OrbStyles.lastIndex)) }
     fun setOrbTheme(theme: Int) = patchSettings { it.copy(orbTheme = theme.coerceIn(0, OrbPalettes.lastIndex)) }
     fun setOrbDynamic(enabled: Boolean) = patchSettings { it.copy(orbDynamic = enabled) }
+
+    /** Logo « N » au centre de l'orbe (petit et translucide). */
+    fun setOrbLogo(enabled: Boolean) = patchSettings { it.copy(orbLogo = enabled) }
     fun clearChat() {
         store.clearMessages()
         _ui.update { it.copy(messages = emptyList()) }
@@ -550,6 +801,17 @@ class NexusViewModel(
      */
     private val outbox = ArrayDeque<PendingTurn>()
     private var lastOutboxAttempt = 0L
+    /** Réessai automatique programmé de la boîte d'envoi (une seule tâche). */
+    private var outboxRetryJob: Job? = null
+
+    /**
+     * Les rappels de configuration ne sont dits qu'UNE fois par session (et
+     * de nouveau après l'ajout d'une clé). Sans cela, chaque message répétait
+     * « ajoute ta clé » ou « connexion interrompue » — y compris après un
+     * simple bonjour mal reconnu.
+     */
+    private var keyHintShown = false
+    private var connectionNoticeShown = false
 
     private val queuedCountValue: Int get() = queuedTurns.size + outbox.size
 
@@ -572,24 +834,123 @@ class NexusViewModel(
         store.addMessage(userLine)
         _ui.update { it.copy(messages = store.snapshot.messages, error = null) }
 
-        // Une confirmation est en attente : une réponse courte règle la
-        // demande au lieu de démarrer un second tour (qui produirait une
-        // deuxième demande que personne ne recevrait).
-        val waitingFor = _ui.value.pendingConfirmation
-        if (waitingFor != null) {
-            answerPendingConfirmation(text, waitingFor, fromVoice)
-            return
-        }
+        // Le traitement est encadré : cette méthode est appelée DEPUIS le
+        // rappel du moteur de reconnaissance vocale (thread principal). Une
+        // exception interne y tuait auparavant tout le processus —
+        // l'application se fermait à l'instant où l'on parlait. Elle est
+        // maintenant journalisée et annoncée, et Nexus reste utilisable.
+        try {
+            // Urgence (Partie 7) : le mot-clé déclenche l'appel ou le SMS
+            // IMMÉDIATEMENT — c'est la seule action qui passe avant tout,
+            // y compris avant une confirmation en attente. Configuration
+            // incomplète (mot-clé ou contact absent) = rien n'est armé.
+            com.nexus.assistant.core.local.EmergencyCommand
+                .detect(text, store.snapshot.settings)
+                ?.let { trigger ->
+                    runEmergency(trigger, fromVoice)
+                    return
+                }
 
-        val turn = PendingTurn(display, fromVoice, imageBase64)
-        // Occupé : le message est affiché tout de suite et traité juste après.
-        if (_ui.value.busy) {
-            queuedTurns.addLast(turn)
-            refreshPending()
-            return
+            // Une confirmation est en attente : une réponse courte règle la
+            // demande au lieu de démarrer un second tour (qui produirait une
+            // deuxième demande que personne ne recevrait).
+            val waitingFor = _ui.value.pendingConfirmation
+            if (waitingFor != null) {
+                answerPendingConfirmation(text, waitingFor, fromVoice)
+                return
+            }
+
+            val turn = PendingTurn(display, fromVoice, imageBase64)
+            // Occupé : le message est affiché tout de suite et traité juste après.
+            if (_ui.value.busy) {
+                queuedTurns.addLast(turn)
+                refreshPending()
+                return
+            }
+            processTurn(turn)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            recoverFromInternalError(t)
         }
-        processTurn(turn)
     }
+
+    /**
+     * Exécution d'urgence : appel ou SMS au contact configuré, sans aucune
+     * confirmation. Le résultat réel est annoncé tel quel (un appel refusé par
+     * Android reste un appel refusé) et l'action est journalisée dans
+     * l'historique des commandes.
+     */
+    private fun runEmergency(
+        trigger: com.nexus.assistant.core.local.EmergencyCommand.Trigger,
+        fromVoice: Boolean,
+    ) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        setCore(CoreState.EXECUTING)
+        val result = try {
+            when (trigger.action) {
+                com.nexus.assistant.core.local.EmergencyCommand.Action.CALL ->
+                    executor?.call(trigger.contact) ?: toolUnavailable()
+                com.nexus.assistant.core.local.EmergencyCommand.Action.SMS ->
+                    executor?.sms(trigger.contact, trigger.message) ?: toolUnavailable()
+            }
+        } catch (_: Exception) {
+            toolUnavailable()
+        }
+        addAssistant(
+            if (fr) "URGENCE — ${toolMessage(result)}" else "EMERGENCY — ${toolMessage(result)}",
+            fromVoice,
+        )
+        store.addHistory(
+            if (fr) "urgence : ${trigger.contact}" else "emergency: ${trigger.contact}",
+            "urgence",
+        )
+        setCore(CoreState.IDLE)
+    }
+
+    /**
+     * Erreur interne : on ne ferme pas l'application et on n'invente rien.
+     * L'état revient au repos (la file peut repartir), la cause part au
+     * journal, et l'utilisateur lit une phrase honnête.
+     */
+    private fun recoverFromInternalError(error: Throwable) {
+        runCatching {
+            com.nexus.assistant.CrashLog.mark(
+                "erreur interne : ${error::class.java.simpleName}: ${error.message}",
+            )
+        }
+        runCatching { onInternalError?.invoke(error) }
+        runCatching { _ui.update { it.copy(busy = false, core = CoreState.IDLE) } }
+        runCatching {
+            val fr = store.snapshot.settings.locale == Locale.FR
+            addAssistant(
+                if (fr) {
+                    "Je n'ai pas pu terminer cette demande : une erreur interne est survenue. " +
+                        "Rien n'a été inventé. Réessaie, ou reformule autrement."
+                } else {
+                    "I couldn't finish that request: an internal error occurred. " +
+                        "Nothing was made up. Try again, or rephrase it."
+                },
+                fromVoice = false,
+            )
+        }
+    }
+
+    /**
+     * Travail asynchrone protégé : une exception inattendue est journalisée et
+     * remet Nexus au repos, au lieu d'être jetée dans le vide (ce qui fermait
+     * l'application en plein milieu d'une réponse).
+     */
+    private fun launchSafely(block: suspend () -> Unit): Job =
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                recoverFromInternalError(t)
+            }
+        }
 
     /**
      * Réponse à une confirmation en attente (voix, clavier ou bannière).
@@ -626,7 +987,7 @@ class NexusViewModel(
                 // Voix : on réécoute, après la lecture de la question, pour ne
                 // pas la reconnaître soi-même comme une réponse.
                 if (fromVoice) {
-                    viewModelScope.launch {
+                    launchSafely {
                         delay(900)
                         if (_ui.value.pendingConfirmation != null) voice?.listenForConfirmation()
                     }
@@ -679,12 +1040,99 @@ class NexusViewModel(
         processTurn(next)
     }
 
+    /**
+     * Programme un réessai automatique de la boîte d'envoi.
+     *
+     * Cause corrigée ici : un message gardé après une panne passagère ne
+     * repartait QUE si l'état réseau changeait (coupure puis retour) ou si
+     * l'utilisateur en renvoyait un autre. Sur une connexion stable — le cas
+     * normal quand c'est le service IA qui a hoqueté — le message restait
+     * bloqué et Nexus semblait « déconnecté » alors que le réseau était bon.
+     * Il est désormais retenté tout seul, à intervalle court et borné, sans
+     * dépendre d'un changement de réseau.
+     */
+    private fun scheduleOutboxRetry() {
+        if (outbox.isEmpty()) return
+        if (outboxRetryJob?.isActive == true) return
+        outboxRetryJob = viewModelScope.launch {
+            delay(OUTBOX_AUTO_RETRY_MS)
+            outboxRetryJob = null
+            if (outbox.isEmpty()) return@launch
+            // Hors ligne : inutile de marteler le service, c'est le retour du
+            // réseau (collecteur ci-dessous) qui relancera l'envoi.
+            if (networkSource?.status?.value != ConnectionStatus.OFFLINE) {
+                drainOutbox(minIntervalMillis = 0L)
+            }
+            // Toujours en attente (Nexus occupé ou nouvel échec) : on
+            // reprogramme une tentative, jamais en rafale.
+            scheduleOutboxRetry()
+        }
+    }
+
     private fun processTurn(turn: PendingTurn) {
         val text = turn.text
         val fromVoice = turn.fromVoice
         val imageBase64 = turn.imageBase64
         val locale = store.snapshot.settings.locale
+
+        // Commandes personnalisées (Partie 6) : « quand je dis X, fais Y ».
+        // La phrase apprise rejoue l'action par le chemin normal ; une garde de
+        // profondeur empêche une commande de s'appeler elle-même.
+        if (text.isNotEmpty() && imageBase64 == null) {
+            val learned = store.customCommandFor(text)
+            if (learned != null && learned.action.trim().isNotEmpty() && learned.action != text) {
+                if (customCommandDepth >= MAX_CUSTOM_COMMAND_DEPTH) {
+                    addAssistant(
+                        if (locale == Locale.FR)
+                            "Cette commande personnalisée se renvoie elle-même : je m'arrête pour ne pas boucler."
+                        else "This custom command calls itself: I stop here to avoid a loop.",
+                        fromVoice,
+                    )
+                    return
+                }
+                customCommandDepth++
+                try {
+                    store.addHistory(text, "commande apprise")
+                    processTurn(PendingTurn(learned.action.trim(), fromVoice, imageBase64 = null))
+                } finally {
+                    customCommandDepth--
+                }
+                return
+            }
+        }
+
+        // Agents et missions : déclencheurs explicites seulement, et seulement
+        // si l'utilisateur les a activés. « agent revue : … » choisit le rôle
+        // à la main ; « mission : … » lance le pipeline. Une phrase ordinaire
+        // qui contient ces mots ne part jamais ici.
+        if (imageBase64 == null) {
+            val agentSettings = store.snapshot.settings
+            if (agentSettings.specialistsEnabled) {
+                SpecialistRouter.explicitRequest(text)?.let { request ->
+                    runSpecialist(request.role, request.text, null, fromVoice)
+                    return
+                }
+                val goal = if (agentSettings.specialistPipeline) {
+                    SpecialistRouter.missionGoal(text)
+                } else {
+                    null
+                }
+                if (goal != null) {
+                    runMission(goal, fromVoice)
+                    return
+                }
+            }
+        }
+
         val local = if (text.isNotEmpty() && imageBase64 == null) LocalIntentEngine.match(text, locale) else null
+        // Diagnostic : l'intention est fixée AVANT l'exécution, donc même une
+        // action impossible laisse une trace honnête de ce qui a été compris.
+        _lastIntent.value = when {
+            imageBase64 != null -> "Photo → IA"
+            local == null -> "IA (cloud)"
+            local is LocalIntent.Quick -> "Commande : ${local.command::class.simpleName}"
+            else -> local::class.simpleName ?: "?"
+        }
         when (local) {
             is LocalIntent.Stop -> {
                 voice?.cancel()
@@ -702,13 +1150,45 @@ class NexusViewModel(
             }
             is LocalIntent.OpenApp -> runTool(fromVoice) { executor?.launchApp(local.name) ?: toolUnavailable() }
             is LocalIntent.MediaControl -> runTool(fromVoice) { executor?.mediaCommand(local.command) ?: toolUnavailable() }
+            // Contrôle réel du téléphone : la réponse vient de la valeur RELUE
+            // après l'appel système, jamais de celle qui a été demandée.
+            is LocalIntent.SetVolume -> runTool(fromVoice) {
+                executor?.setVolume(local.stream, local.percent, locale == Locale.FR) ?: toolUnavailable()
+            }
+            is LocalIntent.AdjustVolume -> runTool(fromVoice) {
+                executor?.adjustVolume(local.stream, local.step, local.clicks, locale == Locale.FR) ?: toolUnavailable()
+            }
+            is LocalIntent.MuteVolume -> runTool(fromVoice) {
+                executor?.muteVolume(local.stream, local.muted, locale == Locale.FR) ?: toolUnavailable()
+            }
+            is LocalIntent.SetBrightness -> runTool(fromVoice) {
+                executor?.setBrightness(local.percent, locale == Locale.FR) ?: toolUnavailable()
+            }
+            is LocalIntent.AdjustBrightness -> runTool(fromVoice) {
+                executor?.adjustBrightness(local.step, locale == Locale.FR) ?: toolUnavailable()
+            }
+            is LocalIntent.BatteryStatus -> runTool(fromVoice) {
+                executor?.batteryStatus(locale == Locale.FR) ?: toolUnavailable()
+            }
+            is LocalIntent.StorageStatus -> runTool(fromVoice) {
+                executor?.storageStatus(locale == Locale.FR) ?: toolUnavailable()
+            }
             is LocalIntent.Alarm -> runTool(fromVoice) { executor?.alarm(local.hour, local.minute) ?: toolUnavailable() }
+            is LocalIntent.Agenda -> runTool(fromVoice) { executor?.agenda(local.question) ?: toolUnavailable() }
+            is LocalIntent.Messages -> runMessages(local.channel, local.instruction, fromVoice)
             is LocalIntent.DeviceSettings -> runTool(fromVoice) { executor?.openSettings(local.key) ?: toolUnavailable() }
             is LocalIntent.CalendarEvent -> runCalendar(local, fromVoice)
             is LocalIntent.ReadScreen -> readScreen(fromVoice)
             is LocalIntent.TapOn -> runScreenAction(fromVoice) { screen?.tapOn(local.label) == true }
             is LocalIntent.GlobalAction -> runScreenAction(fromVoice) { screen?.globalAction(local.kind) == true }
+            is LocalIntent.SplitScreen -> runTool(fromVoice) {
+                executor?.splitScreen(local.first, local.second) ?: toolUnavailable()
+            }
+            is LocalIntent.FloatingWindow -> runTool(fromVoice) {
+                executor?.floatingWindow(local.name) ?: toolUnavailable()
+            }
             is LocalIntent.AgentRun -> runAgent(local.goal, fromVoice)
+            is LocalIntent.Quick -> runQuick(local.command, fromVoice)
             null -> runCloud(turn)
         }
     }
@@ -794,8 +1274,9 @@ class NexusViewModel(
                     } else {
                         store.addReminder(text, at)
                         _ui.update { it.copy(reminders = store.snapshot.reminders) }
-                        executor?.scheduleReminder(at, "Nexus", "Rappel : $text")
-                        feedback(if (fr) "Rappel créé" else "Reminder set")
+                        // Rappel réellement programmé : alarme Horloge, sinon
+                        // événement de calendrier, sinon notification Nexus.
+                        runTool(fromVoice) { executor?.reminder(text, at) ?: toolUnavailable() }
                     }
                 }
 
@@ -879,6 +1360,23 @@ class NexusViewModel(
     }
 
     /**
+     * Même chose pour un travail bloquant (réseau, stockage) : il part sur IO
+     * et l'annonce revient sur le thread principal. Aucun gel de l'interface.
+     */
+    private fun runToolAsync(fromVoice: Boolean, block: () -> ToolResult) {
+        setCore(CoreState.EXECUTING)
+        launchSafely {
+            val result = try {
+                withContext(Dispatchers.IO) { block() }
+            } catch (_: Exception) {
+                toolUnavailable()
+            }
+            announceResult(result, fromVoice)
+            setCore(CoreState.IDLE)
+        }
+    }
+
+    /**
      * Affiche le résultat réel d'un outil. Une autorisation Android manquante
      * est en plus proposée dans une bannière ([pendingPermission]) : un refus
      * du système n'est pas une impasse, il se demande et s'explique.
@@ -890,16 +1388,969 @@ class NexusViewModel(
         }
     }
 
+    // --- Partie 6 : nouvelles commandes ---------------------------------------------
+
+    /**
+     * Exécute une commande du catalogue [QuickCommand]. Chaque branche rend
+     * un résultat réel : une liste est modifiée, un réglage est ouvert, un
+     * texte est calculé, ou l'indisponibilité est dite telle quelle.
+     */
+    private fun runQuick(command: QuickCommand, fromVoice: Boolean) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        fun log(text: String, outcome: String) = store.addHistory(text, outcome)
+
+        when (command) {
+            is QuickCommand.LocalAnswer -> {
+                addAssistant(if (fr) command.fr else command.en, fromVoice)
+                log(if (fr) command.fr else command.en, "calcul")
+            }
+
+            is QuickCommand.ToggleRadio -> {
+                runTool(fromVoice) { quick?.toggleRadio(command.radio, command.on, fr) ?: toolUnavailable() }
+                log(command.radio.name, "réglage ouvert")
+            }
+
+            is QuickCommand.Silence -> {
+                runTool(fromVoice) { quick?.silence(command.mode, fr) ?: toolUnavailable() }
+                log(command.mode.name, "son")
+            }
+
+            is QuickCommand.Camera -> {
+                runTool(fromVoice) { quick?.camera(command.mode, fr) ?: toolUnavailable() }
+                log(command.mode.name, "caméra")
+            }
+
+            is QuickCommand.ReadAloud -> {
+                setCore(CoreState.EXECUTING)
+                // Lecture d'une page = réseau : jamais sur le thread principal
+                // (NetworkOnMainThreadException rendait la fonction inutilisable).
+                launchSafely {
+                    val result = try {
+                        withContext(Dispatchers.IO) {
+                            quick?.readAloudText(command.url, fr) ?: toolUnavailable()
+                        }
+                    } catch (_: Exception) {
+                        toolUnavailable()
+                    }
+                    when (result) {
+                        is ToolResult.Success -> {
+                            val text = result.message
+                            // Le moteur TTS existant lit le texte réel ; l'écran
+                            // n'en montre qu'un aperçu pour rester lisible.
+                            directTts?.speak(text)
+                            addAssistant(
+                                (if (fr) "Je lis à voix haute : " else "Reading aloud: ") +
+                                    text.take(220) + if (text.length > 220) "…" else "",
+                                fromVoice,
+                            )
+                        }
+                        else -> announceResult(result, fromVoice)
+                    }
+                    setCore(CoreState.IDLE)
+                    log("lire à voix haute", "lecture")
+                }
+            }
+
+            is QuickCommand.ListOp -> handleList(command, fromVoice, fr)
+
+            is QuickCommand.Notifications -> {
+                runTool(fromVoice) { quick?.notifications(command.app, fr) ?: toolUnavailable() }
+                log("notifications", "lecture")
+            }
+
+            is QuickCommand.WhatsAppVoice -> {
+                runTool(fromVoice) { quick?.whatsAppVoice(command.contact, fr) ?: toolUnavailable() }
+                log("whatsapp vocal", "conversation ouverte")
+            }
+
+            is QuickCommand.ScheduledMessage -> {
+                runTool(fromVoice) {
+                    quick?.scheduleSms(command.recipient, command.body, command.atMillis, fr) ?: toolUnavailable()
+                }
+                log("SMS différé", "programmé")
+            }
+
+            is QuickCommand.FindFile -> {
+                // Requête MediaStore : sur IO, l'interface ne gèle pas.
+                runToolAsync(fromVoice) {
+                    quick?.findFiles(command.query, command.imagesOnly, fr) ?: toolUnavailable()
+                }
+                log("chercher ${command.query}", "fichiers")
+            }
+
+            is QuickCommand.FreeSpace -> {
+                runToolAsync(fromVoice) { quick?.freeSpace(fr) ?: toolUnavailable() }
+                log("libérer de l'espace", "rapport")
+            }
+
+            is QuickCommand.LockScreen -> {
+                runTool(fromVoice) { quick?.lock(command.secure, fr) ?: toolUnavailable() }
+                log("verrouiller", "écran")
+            }
+
+            is QuickCommand.DailySummary -> runDailySummary(fromVoice, fr)
+
+            is QuickCommand.AiTask -> runAiTask(command, fromVoice, fr)
+
+            is QuickCommand.ScamCheck -> {
+                val verdict = ScamDetector.analyze(command.text, fr)
+                val local = ScamDetector.report(verdict, fr)
+                if (verdict.risk == ScamDetector.Risk.LOW || ai == null) {
+                    addAssistant(local, fromVoice)
+                } else {
+                    // Un signal existe : l'IA explique sans jamais décider seule.
+                    runAiPrompt(
+                        fromVoice = fromVoice,
+                        userMessage = command.text,
+                        systemPrompt = NexusPrompts.taskPrompt(AiTaskKind.SECURITY_REVIEW, fr) +
+                            "\n\nVerdict local : " + local,
+                    )
+                }
+                log("vérifier une arnaque", "analyse")
+            }
+
+            is QuickCommand.Currency -> {
+                // Taux du jour = appel réseau : hors du thread principal.
+                runToolAsync(fromVoice) {
+                    quick?.convertCurrency(command.amount, command.from, command.to, fr) ?: toolUnavailable()
+                }
+                log("devise", "conversion")
+            }
+
+            is QuickCommand.BatteryGuard -> {
+                store.updateSettings(store.snapshot.settings.copy(batteryGuard = command.threshold))
+                _ui.update { it.copy(settings = store.snapshot.settings) }
+                addAssistant(
+                    if (fr) {
+                        "Surveillance activée : je te préviendrai quand la batterie descendra à ${command.threshold} %."
+                    } else {
+                        "Monitoring on: I'll warn you when the battery drops to ${command.threshold}%."
+                    },
+                    fromVoice,
+                )
+                log("surveiller la batterie", "activé")
+            }
+
+            is QuickCommand.CommandHistory -> {
+                addAssistant(HistoryReport.format(store.snapshot.history, fr), fromVoice)
+            }
+
+            is QuickCommand.Deferred -> {
+                runTool(fromVoice) {
+                    quick?.scheduleDeferred(command.text, command.delayMillis, fr) ?: toolUnavailable()
+                }
+                log(command.text, "différé")
+            }
+
+            is QuickCommand.LearnCommand -> {
+                store.addCustomCommand(command.phrase, command.action)
+                addAssistant(
+                    if (fr) {
+                        "C'est appris : quand tu dis « ${command.phrase} », je lance « ${command.action} »."
+                    } else {
+                        "Learned: when you say “${command.phrase}”, I run “${command.action}”."
+                    },
+                    fromVoice,
+                )
+                log("apprendre une commande", "mémorisé")
+            }
+
+            is QuickCommand.CreateRoutine -> {
+                store.saveRoutine(command.name, command.steps)
+                addAssistant(
+                    if (fr) {
+                        "Routine « ${command.name.trim()} » enregistrée (${command.steps.size} étape" +
+                            (if (command.steps.size > 1) "s" else "") +
+                            "). Dis « lance la routine ${command.name.trim()} » quand tu veux."
+                    } else {
+                        "Routine “${command.name.trim()}” saved (${command.steps.size} step" +
+                            (if (command.steps.size > 1) "s" else "") +
+                            "). Say “start the ${command.name.trim()} routine” when you need it."
+                    },
+                    fromVoice,
+                )
+                store.addHistory(if (fr) "routine créée : ${command.name}" else "routine created: ${command.name}", "routine")
+            }
+
+            is QuickCommand.RunRoutine -> runRoutine(command.name, fromVoice, fr)
+
+            is QuickCommand.Diagnostic -> addAssistant(diagnostics(fr), fromVoice)
+        }
+    }
+
+    private fun handleList(command: QuickCommand.ListOp, fromVoice: Boolean, fr: Boolean) {
+        val key = if (command.list == com.nexus.assistant.core.tools.ListKind.SHOPPING) "shopping" else "tasks"
+        val title = if (command.list == com.nexus.assistant.core.tools.ListKind.SHOPPING) {
+            if (fr) "Liste de courses" else "Shopping list"
+        } else {
+            if (fr) "Liste de tâches" else "Task list"
+        }
+        when (command.op) {
+            com.nexus.assistant.core.tools.ListAction.ADD -> {
+                val text = command.text?.trim().orEmpty()
+                if (text.isEmpty()) {
+                    addAssistant(if (fr) "Que dois-je ajouter ?" else "What should I add?", fromVoice)
+                    return
+                }
+                store.addListEntry(key, text)
+                addAssistant(if (fr) "Ajouté à $title : $text." else "Added to $title: $text.", fromVoice)
+            }
+            com.nexus.assistant.core.tools.ListAction.SHOW -> {
+                val entries = store.listEntries(key)
+                addAssistant(
+                    if (entries.isEmpty()) {
+                        if (fr) "$title : vide pour l'instant." else "$title: empty for now."
+                    } else {
+                        title + " :\n" + entries.joinToString("\n") { "• ${if (it.done) "✓ " else ""}${it.text}" }
+                    },
+                    fromVoice,
+                )
+            }
+            com.nexus.assistant.core.tools.ListAction.CLEAR -> {
+                store.clearList(key)
+                addAssistant(if (fr) "$title vidée." else "$title cleared.", fromVoice)
+            }
+        }
+        store.addHistory("liste $key", command.op.name.lowercase())
+    }
+
+    /** Résumé du jour : agenda réel + batterie + actualités ; météo si ville connue. */
+    private fun runDailySummary(fromVoice: Boolean, fr: Boolean) {
+        setCore(CoreState.THINKING)
+        launchSafely {
+            // Agenda et batterie sont lus hors du thread principal.
+            val agenda = withContext(Dispatchers.IO) {
+                executor?.agenda(if (fr) "aujourd'hui" else "today")
+            }
+            val battery = withContext(Dispatchers.IO) { executor?.batteryStatus(fr) }
+            val agendaText = agenda?.let { toolMessage(it) }.orEmpty()
+            val batteryText = battery?.let { toolMessage(it) }.orEmpty()
+            val news = if (fr) {
+                "Actualités : https://news.google.com/"
+            } else {
+                "News: https://news.google.com/"
+            }
+            val header = if (fr) "Résumé du jour" else "Daily briefing"
+            addAssistant(
+                buildString {
+                    appendLine(header)
+                    appendLine(if (fr) "• Agenda :" else "• Agenda:")
+                    appendLine(agendaText.ifBlank { if (fr) "  (non disponible)" else "  (unavailable)" })
+                    appendLine(if (fr) "• Batterie : $batteryText" else "• Battery: $batteryText")
+                    appendLine("• $news")
+                    append(if (fr) "La météo nécessite une ville : dis « météo à Dakar »." else "Weather needs a city: say “weather in Dakar”.")
+                }.trim(),
+                fromVoice,
+            )
+            setCore(CoreState.IDLE)
+        }
+    }
+
+    /** Profondeur d'imbrication des routines en cours (anti-boucle). */
+    private var routineDepth = 0
+
+    /** Profondeur d'imbrication des commandes apprises (anti-boucle). */
+    private var customCommandDepth = 0
+
+    /** Réexécute les étapes d'une routine nommée, dans l'ordre. */
+    private fun runRoutine(name: String, fromVoice: Boolean, fr: Boolean) {
+        val routine = store.routineFor(name)
+        if (routine == null) {
+            val known = store.snapshot.routines.map { it.name }
+            addAssistant(
+                if (fr) {
+                    if (known.isEmpty()) "Aucune routine enregistrée. Dis « crée une routine du matin : … »."
+                    else "Je ne connais pas cette routine. Disponibles : ${known.joinToString(", ")}."
+                } else {
+                    if (known.isEmpty()) "No routine saved. Say “create a morning routine: …”."
+                    else "I don't know that routine. Available: ${known.joinToString(", ")}."
+                },
+                fromVoice,
+            )
+            return
+        }
+        if (routine.steps.isEmpty()) {
+            addAssistant(if (fr) "Cette routine n'a aucune étape." else "That routine has no steps.", fromVoice)
+            return
+        }
+        // Une routine ne peut pas s'appeler elle-même sans fin : au-delà de
+        // deux niveaux d'imbrication, les étapes sont ignorées et dit.
+        if (routineDepth >= MAX_ROUTINE_DEPTH) {
+            addAssistant(
+                if (fr) "Cette routine s'appelle elle-même : je m'arrête là pour ne pas tourner en boucle."
+                else "This routine calls itself: I stop here instead of looping.",
+                fromVoice,
+            )
+            return
+        }
+        // Les étapes repassent par le même chemin qu'une phrase tapée :
+        // routines et commandes gardent exactement les mêmes garanties.
+        routineDepth++
+        try {
+            routine.steps.forEach { step ->
+                // Une étape qui redemande la même routine est ignorée.
+                if (step.contains(routine.name, ignoreCase = true) && step.contains("routine", ignoreCase = true)) return@forEach
+                processTurn(PendingTurn(step, fromVoice, imageBase64 = null))
+            }
+        } finally {
+            routineDepth--
+        }
+        store.addHistory("routine ${routine.name}", "${routine.steps.size} étapes")
+    }
+
+    /**
+     * Commande IA spécialisée (traduction, code, erreur, revue, résumé…).
+     * L'entrée est le texte dicté/collé, ou le texte réellement affiché à
+     * l'écran quand la commande porte sur « ce code » / « cette erreur ».
+     */
+    private fun runAiTask(task: QuickCommand.AiTask, fromVoice: Boolean, fr: Boolean) {
+        // Document / code-barres / objet : la commande ouvre elle-même la
+        // caméra. Répondre « prends la photo avec l'icône caméra » renvoyait
+        // l'utilisateur vers un bouton, sans rien faire de la commande.
+        when (task.kind) {
+            AiTaskKind.SCAN_DOCUMENT -> {
+                requestCapture(CaptureKind.DOCUMENT)
+                return
+            }
+            AiTaskKind.RECOGNIZE_OBJECT -> {
+                requestCapture(
+                    if (task.input.trim().equals("code", ignoreCase = true)) CaptureKind.CODE
+                    else CaptureKind.OBJECT,
+                )
+                return
+            }
+            else -> Unit
+        }
+        var input = task.input.trim()
+        var extra = ""
+        if (task.kind == AiTaskKind.TRANSLATE && input.contains('|')) {
+            val target = input.substringBefore('|').trim()
+            input = input.substringAfter('|').trim()
+            if (target.isNotEmpty()) extra = if (fr) "Langue cible : $target." else "Target language: $target."
+        }
+        // Un lien n'est plus envoyé brut à l'IA (elle ne peut pas l'ouvrir et
+        // inventait alors le contenu) : la page est téléchargée plus bas.
+        val link = if (task.kind in LINK_TASKS) WebText.extractFirstUrl(input) else null
+        if (input.isBlank() && link == null) {
+            // Un résumé ou une traduction d'écran porte sur bien plus de texte
+            // qu'un tour de chat : 8 000 caractères, pas 2 500.
+            val limit = if (task.kind == AiTaskKind.SUMMARIZE || task.kind == AiTaskKind.LIVE_TRANSLATE) 8_000 else 2_500
+            input = screenContextForPrompt(limit)
+        }
+        if (input.isBlank()) {
+            addAssistant(
+                if (fr) "Il me manque le texte : dicte-le, colle-le, ou active l'accessibilité pour que je lise l'écran."
+                else "I need the text: dictate it, paste it, or enable accessibility so I can read the screen.",
+                fromVoice,
+            )
+            return
+        }
+        // Agents spécialisés : seules les tâches qui y gagnent changent de
+        // chemin (code, erreur, revue, documentation). Traduction, prix et
+        // photos gardent exactement leur prompt actuel.
+        val role = SpecialistRouter.roleFor(task.kind)
+        if (role != null && store.snapshot.settings.specialistsEnabled) {
+            runSpecialist(role, input, link, fromVoice)
+            return
+        }
+        runAiPrompt(
+            fromVoice = fromVoice,
+            userMessage = input,
+            systemPrompt = NexusPrompts.taskPrompt(task.kind, fr) + if (extra.isBlank()) "" else "\n\n$extra",
+            pageLink = link,
+        )
+    }
+
+    // --- Photos demandées par une commande (document, code, objet) ------------
+
+    /**
+     * Photo attendue par une commande (avec son heure) ; null = photo de chat
+     * ordinaire. L'heure sert à périmer une demande qui n'a jamais été servie
+     * (commande lancée depuis un onglet sans caméra), pour qu'une photo prise
+     * plus tard ne soit pas traitée comme un document.
+     */
+    private var pendingCapture: Pair<CaptureKind, Long>? = null
+
+    /** « scanne ce document » : l'écran ouvre la caméra dès qu'il voit l'état. */
+    fun requestCapture(kind: CaptureKind) {
+        pendingCapture = kind to System.currentTimeMillis()
+        _ui.update { it.copy(captureRequest = kind) }
+    }
+
+    /** L'écran a lancé la caméra : la demande ne doit plus la relancer. */
+    fun consumeCaptureRequest() {
+        if (_ui.value.captureRequest != null) _ui.update { it.copy(captureRequest = null) }
+    }
+
+    /** Capture annulée : rien n'est envoyé, la demande est oubliée. */
+    fun onCaptureCancelled() {
+        pendingCapture = null
+        consumeCaptureRequest()
+    }
+
+    /**
+     * Photo prise (chat, écran vocal, ou commande). Si une commande
+     * l'attendait, le code (QR / code-barres) est cherché LOCALEMENT d'abord,
+     * hors réseau : c'est plus rapide et cela n'envoie rien au cloud.
+     */
+    fun onPhotoCaptured(imageBase64: String) {
+        val kind = pendingCapture
+            ?.takeIf { System.currentTimeMillis() - it.second <= CAPTURE_REQUEST_TTL_MS }
+            ?.first
+        pendingCapture = null
+        consumeCaptureRequest()
+        if (kind == null) {
+            // Photo de chat ordinaire : même chemin qu'avant, inchangé.
+            send("", imageBase64 = imageBase64)
+            return
+        }
+        val fr = store.snapshot.settings.locale == Locale.FR
+        setCore(CoreState.THINKING)
+        _ui.update { it.copy(busy = true) }
+        launchSafely {
+            val code = if (kind == CaptureKind.DOCUMENT) {
+                null
+            } else {
+                withContext(Dispatchers.Default) {
+                    val bitmap = PhotoAttach.decode(imageBase64)
+                    if (bitmap == null) {
+                        null
+                    } else {
+                        CodeScanner.decode(
+                            com.nexus.assistant.android.BitmapLuminance.of(bitmap),
+                            bitmap.width,
+                            bitmap.height,
+                        )
+                    }
+                }
+            }
+            when {
+                code != null -> {
+                    reportScannedCode(code, fr)
+                    _ui.update { it.copy(busy = false) }
+                    setCore(CoreState.IDLE)
+                }
+                kind == CaptureKind.DOCUMENT -> runAiPrompt(
+                    fromVoice = false,
+                    userMessage = if (fr) "Lis ce document." else "Read this document.",
+                    systemPrompt = NexusPrompts.taskPrompt(AiTaskKind.SCAN_DOCUMENT, fr),
+                    imageBase64 = imageBase64,
+                )
+                else -> runAiPrompt(
+                    fromVoice = false,
+                    userMessage = if (fr) "Que vois-tu ?" else "What do you see?",
+                    systemPrompt = NexusPrompts.taskPrompt(AiTaskKind.RECOGNIZE_OBJECT, fr),
+                    imageBase64 = imageBase64,
+                )
+            }
+        }
+    }
+
+    /**
+     * Code scanné : c'est une DONNÉE, affichée telle quelle. Rien n'est
+     * exécuté et aucune instruction qu'elle contiendrait n'est suivie.
+     * Une URL n'est jamais ouverte d'office : elle est analysée localement
+     * (arnaque) puis proposée en un geste explicite.
+     */
+    private fun reportScannedCode(code: com.nexus.assistant.core.vision.ScannedCode, fr: Boolean) {
+        val raw = code.text.trim()
+        if (raw.isEmpty()) return
+        val url = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else null
+        val product = code.format in PRODUCT_FORMATS
+        val lines = mutableListOf(
+            if (fr) "Code ${code.format} — donnée lue sur la photo :"
+            else "${code.format} code — data read from the photo:",
+            raw,
+        )
+        when {
+            url != null -> {
+                val verdict = ScamDetector.analyze(url, fr)
+                lines += ""
+                lines += ScamDetector.report(verdict, fr)
+                lines += if (fr) {
+                    "Je ne l'ouvre pas de moi-même : appuie sur le bouton si tu veux y aller."
+                } else {
+                    "I won't open it myself: tap the button if you want to go there."
+                }
+                addAssistant(
+                    lines.joinToString("\n"),
+                    fromVoice = false,
+                    listOf(ClientAction.Open(url, if (fr) "Ouvrir le lien" else "Open the link")),
+                )
+            }
+            product -> {
+                lines += ""
+                lines += if (fr) {
+                    "Je ne connais pas ce produit : ce numéro est une référence, il ne me dit rien de plus. " +
+                        "Appuie pour lancer une recherche web."
+                } else {
+                    "I don't know this product: the number is just a reference, it tells me nothing more. " +
+                        "Tap to search the web."
+                }
+                addAssistant(
+                    lines.joinToString("\n"),
+                    fromVoice = false,
+                    listOf(ClientAction.Search(raw, searchUrl(raw))),
+                )
+            }
+            else -> {
+                lines += ""
+                lines += if (fr) "C'est un contenu brut : je l'affiche tel quel, je ne l'exécute pas."
+                else "This is raw content: I display it as is and don't execute it."
+                addAssistant(lines.joinToString("\n"), fromVoice = false)
+            }
+        }
+    }
+
+    private fun searchUrl(query: String): String =
+        "https://www.google.com/search?q=" + java.net.URLEncoder.encode(query, "UTF-8")
+
+    /**
+     * Appel IA avec un prompt de tâche, sans marqueurs d'action Android.
+     *
+     * [imageBase64] : photo jointe (scan de document, reconnaissance).
+     * [pageLink] : lien de la commande (« résume cet article <lien> »). La page
+     * est téléchargée ici, hors du thread principal, et son texte remplace le
+     * lien. Si elle ne s'ouvre pas, un message honnête est affiché et RIEN
+     * n'est envoyé à l'IA : un lien brut ne doit jamais passer pour le contenu.
+     */
+    private fun runAiPrompt(
+        fromVoice: Boolean,
+        userMessage: String,
+        systemPrompt: String,
+        imageBase64: String? = null,
+        pageLink: String? = null,
+    ) {
+        val s = store.snapshot.settings
+        val fr = s.locale == Locale.FR
+        setCore(CoreState.THINKING)
+        _ui.update { it.copy(busy = true) }
+        launchSafely {
+            var message = userMessage
+            if (pageLink != null) {
+                val page = withContext(Dispatchers.IO) { quick?.fetchPageText(pageLink, fr) }
+                if (page == null) {
+                    addAssistant(
+                        if (fr) "Je n'ai pas pu ouvrir cette page." else "I couldn't open this page.",
+                        fromVoice,
+                    )
+                    _ui.update { it.copy(busy = false) }
+                    setCore(CoreState.IDLE)
+                    return@launchSafely
+                }
+                message = pageMessage(message, pageLink, page, fr)
+            }
+            val request = AIRequest(
+                userMessage = message,
+                // Même règle que le tour de chat : aucun avis de service dans
+                // l'historique, sinon l'IA le recopie à chaque réponse.
+                history = HousekeepingNotice.history(store.snapshot.messages, limit = 8)
+                    .map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
+                nexusStateLabel = CoreState.THINKING.name,
+                systemPrompt = systemPrompt + "\n\n" + NexusPrompts.buildSystemPrompt(
+                    locale = if (fr) "fr" else "en",
+                    personality = s.personality.name.lowercase(),
+                    userName = s.userName,
+                    memories = store.snapshot.memories.map { it.fact },
+                    nowLocal = nowLabel(),
+                    sessionDigest = HousekeepingNotice.digest(store.snapshot.sessionDigest),
+                    spokenStyle = fromVoice || s.voiceMode != VoiceMode.NEVER,
+                    tone = s.tone,
+                ),
+                imageBase64 = imageBase64,
+                imageMime = if (imageBase64 != null) "image/jpeg" else null,
+            )
+            val result = try {
+                ai.complete(request)
+            } catch (e: CancellationException) {
+                _ui.update { it.copy(busy = false) }
+                setCore(CoreState.IDLE)
+                throw e
+            } catch (_: Exception) {
+                AiResult.failure(AIError.UNKNOWN, "nexus")
+            }
+            recordAiOutcome(result)
+            when (result) {
+                is AiResult.Success -> addAssistant(result.reply.text, fromVoice)
+                is AiResult.Failure -> addAssistant(result.error.userMessage, fromVoice)
+            }
+            _ui.update { it.copy(busy = false) }
+            setCore(CoreState.IDLE)
+        }
+    }
+
+    /**
+     * Prompt système de base d'un tour (langue, ton, prénom, mémoire, heure,
+     * style parlé). Partagé par les spécialistes et les missions : une seule
+     * composition, donc les mêmes garanties (aucune clé, historique filtré).
+     */
+    private fun basePromptFor(s: NexusSettings, fr: Boolean, fromVoice: Boolean): String =
+        NexusPrompts.buildSystemPrompt(
+            locale = if (fr) "fr" else "en",
+            personality = s.personality.name.lowercase(),
+            userName = s.userName,
+            memories = store.snapshot.memories.map { it.fact },
+            nowLocal = nowLabel(),
+            sessionDigest = HousekeepingNotice.digest(store.snapshot.sessionDigest),
+            spokenStyle = fromVoice || s.voiceMode != VoiceMode.NEVER,
+            tone = s.tone,
+        )
+
+    /**
+     * Tour spécialiste : un seul appel IA avec le prompt du rôle et les
+     * compétences sélectionnées, puis une ligne de traçabilité (rôle,
+     * compétences, limites) — écrite à l'écran seulement, jamais lue à voix
+     * haute. Aucune action Android n'est déclenchée par ce chemin.
+     */
+    private fun runSpecialist(role: Specialist, input: String, pageLink: String?, fromVoice: Boolean) {
+        val s = store.snapshot.settings
+        val fr = s.locale == Locale.FR
+        setCore(CoreState.THINKING)
+        _ui.update { it.copy(busy = true) }
+        launchSafely {
+            try {
+                var message = input
+                if (pageLink != null) {
+                    val page = withContext(Dispatchers.IO) { quick?.fetchPageText(pageLink, fr) }
+                    if (page == null) {
+                        addAssistant(
+                            if (fr) "Je n'ai pas pu ouvrir cette page." else "I couldn't open this page.",
+                            fromVoice,
+                        )
+                        return@launchSafely
+                    }
+                    message = pageMessage(message, pageLink, page, fr)
+                }
+                val outcome = specialistRunner.run(
+                    role = role,
+                    input = message,
+                    basePrompt = basePromptFor(s, fr, fromVoice),
+                    fr = fr,
+                    history = HousekeepingNotice.history(store.snapshot.messages, limit = 8)
+                        .map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
+                )
+                // Même vérité que les autres tours : la pastille IA reflète
+                // l'appel réellement fait (et son repli éventuel).
+                recordAiOutcome(outcome.toAiResult())
+                val text = outcome.text.ifBlank {
+                    if (fr) "Je n'ai pas de réponse exploitable." else "I have no usable answer."
+                }
+                addAssistant(if (fromVoice) text else text + "\n\n" + outcome.report(fr), fromVoice)
+            } finally {
+                _ui.update { it.copy(busy = false) }
+                setCore(CoreState.IDLE)
+            }
+        }
+    }
+
+    /**
+     * Mission multi-agents (plan → réponse → vérification). Trois étapes au
+     * plus, budget total dans [SpecialistPipeline] : si le délai est dépassé,
+     * Nexus rend ce qui a été obtenu et le dit, au lieu d'attendre sans fin.
+     */
+    private fun runMission(goal: String, fromVoice: Boolean) {
+        val s = store.snapshot.settings
+        val fr = s.locale == Locale.FR
+        setCore(CoreState.THINKING)
+        _ui.update { it.copy(busy = true) }
+        launchSafely {
+            try {
+                val result = specialistPipeline.mission(
+                    goal = goal,
+                    fr = fr,
+                    basePrompt = basePromptFor(s, fr, fromVoice),
+                    history = HousekeepingNotice.history(store.snapshot.messages, limit = 8)
+                        .map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
+                )
+                // Seule la dernière étape fixe l'état de la pastille IA.
+                result.stages.lastOrNull()?.let { recordAiOutcome(it.toAiResult()) }
+                addAssistant(result.header(fr), fromVoice = false)
+                if (result.finalText.isNotBlank()) addAssistant(result.finalText, fromVoice)
+                if (result.verification.isNotBlank()) {
+                    addAssistant(
+                        (if (fr) "Vérification :\n" else "Review:\n") + result.verification,
+                        fromVoice = false,
+                    )
+                }
+                if (result.incomplete && result.finalText.isBlank()) {
+                    addAssistant(
+                        if (fr) {
+                            "Mission incomplète : rien d'exploitable n'a été produit. Réessaie ou reformule l'objectif."
+                        } else {
+                            "Incomplete mission: nothing usable was produced. Retry or rephrase the goal."
+                        },
+                        fromVoice,
+                    )
+                }
+            } finally {
+                _ui.update { it.copy(busy = false) }
+                setCore(CoreState.IDLE)
+            }
+        }
+    }
+
+    /**
+     * Contenu envoyé à l'IA à la place du lien : la consigne restante, l'aveu
+     * de troncature s'il y en a un, puis le texte lisible de la page.
+     */
+    private fun pageMessage(
+        instruction: String,
+        link: String,
+        page: com.nexus.assistant.core.web.PageText,
+        fr: Boolean,
+    ): String {
+        val rest = instruction.replace(link, "").trim().trim(':', ',', ';', '-', '—').trim()
+        return buildString {
+            if (rest.isNotEmpty()) {
+                appendLine(rest)
+                appendLine()
+            }
+            if (page.truncated) {
+                appendLine(
+                    if (fr) "Le texte de la page a été coupé à ${WebText.MAX_PAGE_CHARS} caractères : la fin manque."
+                    else "The page text was cut at ${WebText.MAX_PAGE_CHARS} characters: the end is missing.",
+                )
+                appendLine()
+            }
+            append(page.text)
+        }.trim()
+    }
+
+    // --- Partie 7 : auto-diagnostic ---------------------------------------------
+
+    /**
+     * État réel des fonctions : chaque ligne dit ce qui répond maintenant,
+     * sans promesse. Les sources sont les objets injectés au démarrage.
+     */
+    private fun diagnostics(fr: Boolean): String {
+        val s = store.snapshot.settings
+        fun yes() = if (fr) "oui" else "yes"
+        fun no() = if (fr) "non" else "no"
+        fun line(label: String, ok: Boolean, detail: String = "") =
+            "• $label : ${if (ok) yes() else no()}${if (detail.isBlank()) "" else " — $detail"}"
+        val screenOk = screen?.isAvailable() == true
+        val items = listOf(
+            line(if (fr) "IA en ligne" else "Online AI", aiConfigured(), if (aiConfigured()) "" else (if (fr) "clé à ajouter" else "add key")),
+            line(if (fr) "Micro / voix" else "Mic / voice", true),
+            line(if (fr) "Accessibilité écran" else "Screen accessibility", screenOk),
+            line(if (fr) "Ouvrir des applications" else "Launch apps", executor != null),
+            line(if (fr) "Appels / SMS" else "Calls / SMS", executor != null),
+            line(if (fr) "Calendrier" else "Calendar", executor != null),
+            line(if (fr) "Contrôle média" else "Media control", executor != null),
+            line(if (fr) "Nouvelles commandes Android" else "New Android commands", quick != null),
+            line(if (fr) "Listes / routines / historique" else "Lists / routines / history", true),
+            line(if (fr) "Compte Gmail" else "Gmail account", isGmailConfigured()),
+            line(
+                if (fr) "Filtre de voix" else "Voice gate",
+                s.voiceGate && store.snapshot.voiceProfile != null,
+                if (s.voiceGate && store.snapshot.voiceProfile == null) (if (fr) "profil à enregistrer" else "enrol first") else "",
+            ),
+            line(if (fr) "Urgence" else "Emergency", s.emergencyKeyword.isNotBlank() && s.emergencyContact.isNotBlank()),
+        )
+        val head = if (fr) "Auto-diagnostic Nexus :" else "Nexus self-test:"
+        val tail = if (fr) {
+            "\nLimites connues : Wi-Fi, données mobiles et mode avion ne peuvent pas être basculés par une application normale ; WhatsApp vocal et mode sécurisé ne sont pas contrôlables par API."
+        } else {
+            "\nKnown limits: Wi-Fi, mobile data and airplane mode can't be toggled by a normal app; WhatsApp voice notes and secure mode aren't controllable by API."
+        }
+        return head + "\n" + items.joinToString("\n") + tail
+    }
+
+    // --- Partie 4 : lecture et réponse aux messages ---------------------------------
+
+    /**
+     * « Vérifie les messages WhatsApp d'aujourd'hui et propose des réponses ».
+     *
+     * Déroulé, sans montrer la navigation :
+     *  1. lecture des messages du jour de l'application demandée (SMS natif,
+     *     API Gmail, ou accessibilité WhatsApp) ;
+     *  2. l'IA en fait un résumé et propose UNE réponse courte par message ;
+     *  3. Nexus annonce tout cela dans la conversation, puis **demande la
+     *     validation** ;
+     *  4. seulement après un « oui » clair, les réponses partent par leur canal
+     *     d'origine, et le résultat est rapporté message par message.
+     *
+     * Rien n'est envoyé sans confirmation, même après plusieurs heures
+     * d'absence : la lecture a lieu au moment de la demande.
+     */
+    private fun runMessages(
+        channel: com.nexus.assistant.core.messages.MessageChannel,
+        instruction: String,
+        fromVoice: Boolean,
+    ) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        val reader = messageReader
+        if (reader == null) {
+            addAssistant(
+                if (fr) "La lecture des messages n'est pas disponible sur cet appareil."
+                else "Reading messages isn't available on this device.",
+                fromVoice,
+            )
+            return
+        }
+        setCore(CoreState.THINKING)
+        _ui.update { it.copy(busy = true) }
+        launchSafely {
+            val read = try {
+                reader.readToday(channel, System.currentTimeMillis())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.nexus.assistant.core.messages.MessageReadResult.Error(
+                    e.javaClass.simpleName,
+                )
+            }
+            when (read) {
+                is com.nexus.assistant.core.messages.MessageReadResult.PermissionMissing -> {
+                    announceResult(
+                        ToolResult.PermissionRequired(
+                            com.nexus.assistant.core.messages.MessagesDigest.readFailure(read, fr),
+                            read.permission,
+                        ),
+                        fromVoice,
+                    )
+                }
+                is com.nexus.assistant.core.messages.MessageReadResult.NeedsAccount,
+                is com.nexus.assistant.core.messages.MessageReadResult.Unavailable,
+                is com.nexus.assistant.core.messages.MessageReadResult.Error,
+                -> addAssistant(
+                    com.nexus.assistant.core.messages.MessagesDigest.readFailure(read, fr),
+                    fromVoice,
+                )
+                is com.nexus.assistant.core.messages.MessageReadResult.Ok -> {
+                    val messages = read.messages
+                        .take(com.nexus.assistant.core.messages.MessagesDigest.MAX_MESSAGES)
+                    if (messages.isEmpty()) {
+                        addAssistant(
+                            com.nexus.assistant.core.messages.MessagesDigest.emptyRead(channel, fr),
+                            fromVoice,
+                        )
+                    } else {
+                        proposeReplies(messages, channel, instruction, fromVoice)
+                    }
+                }
+            }
+            _ui.update { it.copy(busy = false) }
+            setCore(CoreState.IDLE)
+        }
+    }
+
+    /** Étape 2 et 3 : résumé + réponses proposées, puis demande de validation. */
+    private suspend fun proposeReplies(
+        messages: List<com.nexus.assistant.core.messages.IncomingMessage>,
+        channel: com.nexus.assistant.core.messages.MessageChannel,
+        instruction: String,
+        fromVoice: Boolean,
+    ) {
+        val fr = store.snapshot.settings.locale == Locale.FR
+        val request = AIRequest(
+            userMessage = com.nexus.assistant.core.messages.MessagesDigest.prompt(messages, fr),
+            history = HousekeepingNotice.history(store.snapshot.messages, limit = 8)
+                .map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
+            nexusStateLabel = CoreState.THINKING.name,
+            systemPrompt = com.nexus.assistant.ai.prompts.NexusPrompts.messagesPrompt(fr),
+        )
+        val result = try {
+            ai.complete(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            AiResult.failure(com.nexus.assistant.ai.AIError.UNKNOWN, "nexus")
+        }
+        recordAiOutcome(result)
+
+        // Sans IA, Nexus lit quand même les messages et le dit franchement :
+        // il ne fabrique jamais une réponse à la place de l'utilisateur.
+        val digest = when (result) {
+            is AiResult.Success -> com.nexus.assistant.core.messages.MessagesDigest.parse(
+                result.reply.text,
+                messages,
+                fr,
+            )
+            is AiResult.Failure -> com.nexus.assistant.core.messages.MessagesDigest.listed(
+                messages,
+                fr,
+            )
+        }
+        addAssistant(
+            com.nexus.assistant.core.messages.MessagesDigest.render(digest, fr, channel),
+            fromVoice,
+        )
+        if (digest.replies.isEmpty()) return
+        confirmAndSend(digest, channel, fromVoice, fr)
+    }
+
+    /** Étape 4 : confirmation explicite, puis envoi réel dans chaque application. */
+    private suspend fun confirmAndSend(
+        digest: com.nexus.assistant.core.messages.MessagesDigest.Digest,
+        channel: com.nexus.assistant.core.messages.MessageChannel,
+        fromVoice: Boolean,
+        fr: Boolean,
+    ) {
+        val sendable = digest.replies.filter { it.sendable }
+        val undeliverable = digest.replies.filterNot { it.sendable }
+        if (sendable.isEmpty()) {
+            addAssistant(
+                if (fr) {
+                    "Je n'ai pas de destination pour répondre à " +
+                        undeliverable.joinToString(", ") { it.sender } + "."
+                } else {
+                    "I have no destination to reply to " +
+                        undeliverable.joinToString(", ") { it.sender } + "."
+                },
+                fromVoice,
+            )
+            return
+        }
+        val accepted = askConfirmation(
+            com.nexus.assistant.core.messages.MessagesDigest.confirmation(digest, fr),
+            fromVoice,
+        )
+        if (!accepted) {
+            addAssistant(
+                if (fr) "D'accord, je n'envoie rien pour l'instant."
+                else "Okay, I'm sending nothing for now.",
+                fromVoice,
+            )
+            return
+        }
+        val sender = replySender
+        if (sender == null) {
+            addAssistant(
+                if (fr) "L'envoi de messages n'est pas disponible sur cet appareil."
+                else "Sending messages isn't available on this device.",
+                fromVoice,
+            )
+            return
+        }
+        setCore(CoreState.EXECUTING)
+        val sent = mutableListOf<com.nexus.assistant.core.messages.ProposedReply>()
+        val failed = mutableListOf<Pair<com.nexus.assistant.core.messages.ProposedReply, String>>()
+        sendable.forEach { reply ->
+            val outcome = try {
+                sender.send(reply)
+            } catch (_: Exception) {
+                toolUnavailable()
+            }
+            if (outcome is ToolResult.Success) sent += reply else failed += reply to toolMessage(outcome)
+        }
+        addAssistant(
+            com.nexus.assistant.core.messages.MessagesDigest.sentReport(sent, failed, fr),
+            fromVoice,
+        )
+        setCore(CoreState.IDLE)
+    }
+
     private fun runWeather(location: String, fromVoice: Boolean) {
         setCore(CoreState.THINKING)
-        viewModelScope.launch {
+        launchSafely {
             val locale = store.snapshot.settings.locale
             val reply = try {
                 val report = WeatherClient.fetch(location)
                 WeatherClient.format(report, locale)
             } catch (_: CancellationException) {
                 setCore(CoreState.IDLE)
-                return@launch
+                return@launchSafely
             } catch (_: Exception) {
                 if (locale == Locale.FR) "Je n'ai pas trouvé la météo pour « $location »."
                 else "I couldn't find the weather for \"$location\"."
@@ -916,12 +2367,15 @@ class NexusViewModel(
         val settings = store.snapshot.settings
         setCore(CoreState.THINKING)
         _ui.update { it.copy(busy = true) }
-        viewModelScope.launch {
+        launchSafely {
             val request = AIRequest(
                 userMessage = text,
-                history = store.snapshot.messages.takeLast(16).map {
-                    AIRequest.Turn(fromUser = it.fromUser, text = it.text)
-                },
+                // L'historique envoyé à l'IA écarte les avis de service (accès
+                // calendrier, clé manquante, connexion interrompue) : recopiés
+                // d'un tour à l'autre, ils faisaient répondre l'IA sur l'agenda
+                // quelle que soit la question.
+                history = HousekeepingNotice.history(store.snapshot.messages, limit = 16)
+                    .map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
                 nexusStateLabel = CoreState.THINKING.name,
                 systemPrompt = NexusPrompts.buildSystemPrompt(
                     locale = if (settings.locale == Locale.FR) "fr" else "en",
@@ -930,6 +2384,11 @@ class NexusViewModel(
                     memories = store.snapshot.memories.map { it.fact },
                     nowLocal = nowLabel(),
                     screenContext = screenContextForPrompt(maxChars = 400),
+                    // Mémoire contextuelle des sessions précédentes : les
+                    // anciens avis de service sont retirés à l'injection.
+                    sessionDigest = HousekeepingNotice.digest(store.snapshot.sessionDigest),
+                    // Ton choisi (travail = formel, détente = décontracté).
+                    tone = settings.tone,
                     // Réponse destinée à être écoutée : phrases parlables.
                     spokenStyle = fromVoice || settings.voiceMode != VoiceMode.NEVER,
                 ) + (if (isProfessor(text)) "\n\n[Votre utilisateur est en mode professeur : répondez comme un professeur patient et clair, adapté au niveau de l'élève.]" else ""),
@@ -951,26 +2410,51 @@ class NexusViewModel(
                         store.addMemory(fact)
                         _ui.update { it.copy(memories = store.snapshot.memories.map { m -> m.fact }) }
                     }
-                    val shown = cleaned.ifBlank { reply }
-                    // Filet d'honnêteté : si le modèle annonce une confirmation
-                    // sans marqueur exécutable, aucune demande n'arrivera
-                    // jamais — on le dit au lieu de laisser attendre l'utilisateur.
-                    val note = com.nexus.assistant.core.agent.ActionDirectives
-                        .honestyNote(shown, directives.isNotEmpty(), settings.locale == Locale.FR)
-                    addAssistant(if (note == null) shown else "$shown\n$note", fromVoice)
-                    if (directives.isNotEmpty()) runAiDirectives(directives, fromVoice)
-                    // Un tour réussi peut libérer la boîte d'envoi.
-                    drainOutbox()
+                    val shown = cleaned.ifBlank { reply }.trim()
+                    if (shown.isEmpty() && directives.isEmpty()) {
+                        // Réponse 2xx sans texte exploitable : elle est traitée
+                        // comme une panne passagère et réessayée. Jamais
+                        // remplacée par un message par défaut (agenda, clé…).
+                        recordAiOutcome(AiResult.failure(AIError.EMPTY_RESPONSE, "nexus"))
+                        keepForRetry(turn, fromVoice)
+                    } else {
+                        // Filet d'honnêteté : si le modèle annonce une confirmation
+                        // sans marqueur exécutable, aucune demande n'arrivera
+                        // jamais — on le dit au lieu de laisser attendre l'utilisateur.
+                        val note = com.nexus.assistant.core.agent.ActionDirectives
+                            .honestyNote(shown, directives.isNotEmpty(), settings.locale == Locale.FR)
+                        addAssistant(if (note == null) shown else "$shown\n$note", fromVoice)
+                        if (directives.isNotEmpty()) runAiDirectives(directives, fromVoice)
+                        // Une réponse réussie : les rappels de panne peuvent de
+                        // nouveau s'afficher si la connexion retombe plus tard.
+                        connectionNoticeShown = false
+                        // Un tour réussi peut libérer la boîte d'envoi.
+                        drainOutbox()
+                    }
                 }
                 is AiResult.Failure -> {
                     val fb = result.error == AIError.MISSING_KEY || result.error == AIError.AUTH
                     if (fb) {
-                        addAssistant(
-                            if (store.snapshot.settings.locale == Locale.FR)
-                                "Ajoute ta clé API dans Réglages pour l'IA en ligne. En attendant, je réponds en local : heure, minuteur, rappels, apps, calcul."
-                            else "Add your API key in Settings for online AI. Meanwhile I work locally: time, timers, reminders, apps, math.",
-                            fromVoice,
-                        )
+                        // Une seule explication par session. Ensuite, une phrase
+                        // neutre : plus de harcèlement sur la clé à chaque tour.
+                        val fr = store.snapshot.settings.locale == Locale.FR
+                        if (!keyHintShown) {
+                            keyHintShown = true
+                            addAssistant(
+                                if (fr)
+                                    "Cette demande a besoin de l'IA en ligne. Ajoute une clé dans Réglages → IA. " +
+                                        "En attendant, je gère en local : heure, minuteur, rappels, apps, calcul."
+                                else "This request needs online AI. Add a key in Settings → AI. " +
+                                    "Meanwhile I handle locally: time, timers, reminders, apps, math.",
+                                fromVoice,
+                            )
+                        } else {
+                            addAssistant(
+                                if (fr) "Mode local : je ne peux pas répondre à cette demande sans l'IA en ligne."
+                                else "Local mode: I can't answer this one without online AI.",
+                                fromVoice,
+                            )
+                        }
                     } else {
                         // Panne passagère : on garde le message et on le dit franchement.
                         keepForRetry(turn, fromVoice)
@@ -999,18 +2483,34 @@ class NexusViewModel(
         }
         outbox.addLast(turn.copy(attempts = turn.attempts + 1))
         refreshPending()
-        // Le message d'attente n'est affiché qu'une fois par message.
-        if (turn.attempts == 0) {
+        // Relance automatique : le message ne dépend plus d'un changement de
+        // réseau pour repartir (voir scheduleOutboxRetry).
+        scheduleOutboxRetry()
+        // Le message d'attente n'est affiché qu'une fois pour toute la panne,
+        // pas une fois par message : sinon chaque phrase relançait le même
+        // discours sur la connexion.
+        if (!connectionNoticeShown) {
+            connectionNoticeShown = true
             val localHint = store.snapshot.settings.smartOffline
-            val message = when {
-                fr && localHint ->
-                    "Connexion à l'IA interrompue. Ton message est gardé et repartira au retour du réseau. " +
-                        "En attendant, je réponds en local : heure, minuteur, rappels, apps, calcul."
-                fr -> "Connexion à l'IA interrompue. Ton message est gardé : je le réessaie dès que la connexion revient."
-                localHint ->
-                    "AI connection dropped. Your message is kept and will be sent when the network returns. " +
-                        "Meanwhile I work locally: time, timers, reminders, apps, math."
-                else -> "AI connection dropped. Your message is kept: I'll retry as soon as the connection returns."
+            val offline = networkSource?.status?.value == ConnectionStatus.OFFLINE
+            // Honnêteté : on ne dit « plus de réseau » que si le réseau est
+            // réellement absent. Un service IA muet sur une bonne connexion
+            // est annoncé comme tel — sinon Nexus semblait se déconnecter
+            // sans raison au moindre hoquet du fournisseur.
+            val base = when {
+                fr && offline -> "Pas de réseau. Ton message est gardé et repartira dès que la connexion revient."
+                fr -> "L'IA n'a pas répondu, mais ta connexion fonctionne. Ton message est gardé : je réessaie tout seul."
+                offline -> "No network. Your message is kept and will be sent when the connection returns."
+                else -> "The AI didn't answer, but your connection is fine. Your message is kept: I'll retry automatically."
+            }
+            val message = if (localHint) {
+                base + if (fr) {
+                    " En attendant, je réponds en local : heure, minuteur, rappels, apps, calcul."
+                } else {
+                    " Meanwhile I work locally: time, timers, reminders, apps, math."
+                }
+            } else {
+                base
             }
             addAssistant(message, fromVoice)
         }
@@ -1075,6 +2575,11 @@ class NexusViewModel(
     private fun screenContextForPrompt(maxChars: Int = 400): String {
         val g = screen ?: return ""
         if (!g.isAvailable()) return ""
+        // L'écran de Nexus lui-même n'est JAMAIS injecté : Nexus relirait sa
+        // propre conversation (y compris un ancien message sur le calendrier)
+        // et le renverrait en boucle, quelle que soit la question posée.
+        val pkg = runCatching { g.currentPackageName() }.getOrNull()
+        if (pkg != null && pkg.startsWith(OWN_PACKAGE)) return ""
         val app = g.currentAppName()
         val text = g.readScreenText(maxChars) ?: return ""
         val header = app?.let { "[$it] " }.orEmpty()
@@ -1089,16 +2594,28 @@ class NexusViewModel(
 
     private fun isProfessor(text: String) = LocalIntentEngine.isProfessorMode(text)
 
+    /**
+     * Message de service (et non réponse) : avis d'accès manquant, clé à
+     * configurer, connexion interrompue. Ces lignes ne partent JAMAIS dans
+     * l'historique de l'IA : recopiées, elles la faisaient répondre sur
+     * l'agenda ou la clé à chaque question.
+     */
+    private fun isHousekeepingNotice(text: String): Boolean = HousekeepingNotice.isNotice(text)
+
     private fun runAgent(goal: String, fromVoice: Boolean) {
         val s = store.snapshot.settings
         val fr = s.locale == Locale.FR
         setCore(CoreState.THINKING)
         _ui.update { it.copy(busy = true) }
-        viewModelScope.launch {
+        launchSafely {
             try {
                 val request = AIRequest(
                     userMessage = goal,
-                    history = store.snapshot.messages.takeLast(10).map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
+                    // Même filtre que les autres tours : un avis de service
+                    // (« autorise l'accès au calendrier »…) ne doit jamais
+                    // nourrir l'IA, même en mode agent.
+                    history = HousekeepingNotice.history(store.snapshot.messages, limit = 10)
+                        .map { AIRequest.Turn(fromUser = it.fromUser, text = it.text) },
                     nexusStateLabel = CoreState.EXECUTING.name,
                     systemPrompt = NexusPrompts.agentPrompt(
                         goal = goal,
@@ -1128,14 +2645,24 @@ class NexusViewModel(
                         val approvedThisMission = mutableSetOf<String>()
                         val runner = AgentRunner(
                             tools = buildAgentTools(),
-                            confirm = { description ->
-                                val key = description.lowercase().substringBefore(' ').trim()
-                                if (key.isNotEmpty() && key in approvedThisMission) {
-                                    true
-                                } else {
-                                    val accepted = askConfirmation(description, fromVoice)
-                                    if (accepted && key.isNotEmpty()) approvedThisMission += key
-                                    accepted
+                            confirm = { pending ->
+                                // Une catégorie déjà autorisée une fois (appels,
+                                // messages, pilotage de l'écran...) ne redemande
+                                // rien : le guidage vocal multi-étapes reste
+                                // fluide, geste après geste.
+                                val category = ActionCategory.ofTool(pending.tool)
+                                when {
+                                    category != null && isCategoryApproved(category) -> true
+                                    pending.tool in approvedThisMission -> true
+                                    else -> {
+                                        val accepted = if (category != null) {
+                                            ensureAuthorized(category, pending.description, fromVoice)
+                                        } else {
+                                            askConfirmation(pending.description, fromVoice)
+                                        }
+                                        if (accepted) approvedThisMission += pending.tool
+                                        accepted
+                                    }
                                 }
                             },
                         )
@@ -1199,7 +2726,7 @@ class NexusViewModel(
                 val whenMillis = parts.getOrNull(1)?.let { parseAgentWhen(it) } ?: (System.currentTimeMillis() + 300_000L)
                 store.addReminder(text, whenMillis)
                 _ui.update { it.copy(reminders = store.snapshot.reminders) }
-                exec?.scheduleReminder(whenMillis, "Nexus", "Rappel : $text") ?: unavailable()
+                exec?.reminder(text, whenMillis) ?: unavailable()
             },
             "memory" to AgentRunner.AgentTool { arg ->
                 if (arg.isBlank()) ToolResult.InvalidInput("Fait vide.")
@@ -1236,6 +2763,15 @@ class NexusViewModel(
             "home" to AgentRunner.AgentTool { _ ->
                 if (scr?.globalAction(com.nexus.assistant.core.vision.ScreenAction.HOME) == true) ToolResult.Success("Accueil.")
                 else ToolResult.Failure("Impossible (accessibilité inactive ?).")
+            },
+            "split_screen" to AgentRunner.AgentTool { arg ->
+                val parts = arg.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                if (parts.isEmpty()) ToolResult.InvalidInput("Quelle application mettre en écran partagé ?")
+                else exec?.splitScreen(parts[0], parts.getOrNull(1)) ?: unavailable()
+            },
+            "floating_app" to AgentRunner.AgentTool { arg ->
+                if (arg.isBlank()) ToolResult.InvalidInput("Quelle application ouvrir en fenêtre flottante ?")
+                else exec?.floatingWindow(arg) ?: unavailable()
             },
             "recents" to AgentRunner.AgentTool { _ ->
                 if (scr?.globalAction(com.nexus.assistant.core.vision.ScreenAction.RECENTS) == true) ToolResult.Success("Récents.")
@@ -1286,7 +2822,24 @@ class NexusViewModel(
         val line = ChatLine(id = NexusStore.uuid(), fromUser = false, text = cleaned, actionLabels = chips)
         store.addMessage(line)
         _ui.update { it.copy(messages = store.snapshot.messages) }
+        refreshSessionDigest()
         maybeSpeak(cleaned, fromVoice)
+    }
+
+    /**
+     * Mémoire contextuelle entre sessions (Partie 7) : un résumé compact des
+     * derniers échanges est persisté et réinjecté dans le prompt à chaque
+     * tour, pour que Nexus reprenne la conversation sans qu'on répète tout.
+     * Les avis de service (agenda, clé, connexion) en sont exclus : ce ne sont
+     * pas des faits de conversation.
+     */
+    private fun refreshSessionDigest() {
+        val digest = HousekeepingNotice.history(store.snapshot.messages, limit = 12)
+            .joinToString("\n") { line ->
+                val who = if (line.fromUser) "Utilisateur" else "Nexus"
+                "$who : ${line.text.replace("\n", " ").take(180)}"
+            }
+        runCatching { store.updateDigest(digest) }
     }
 
     private fun shouldSpeakVoiceTurn() = store.snapshot.settings.voiceMode == VoiceMode.VOICE || store.snapshot.settings.voiceMode == VoiceMode.ALWAYS
@@ -1375,7 +2928,7 @@ class NexusViewModel(
             run()
             return true
         }
-        viewModelScope.launch {
+        launchSafely {
             if (ensureAuthorized(category, description, fromVoice)) run()
         }
         return false
@@ -1404,11 +2957,12 @@ class NexusViewModel(
         val endsAt = System.currentTimeMillis() + seconds * 1000L
         val item = com.nexus.assistant.core.local.TimerItem(id = NexusStore.uuid(), label = label, endsAt = endsAt)
         _timers.update { it + item }
-        // Le minuteur est aussi programmé dans Android : la notification de fin
-        // arrive même si Nexus est en arrière-plan ou tué. Le compte à rebours
-        // affiché reste la référence visuelle.
-        val scheduled = try { executor?.scheduleTimer(label, endsAt) } catch (_: Exception) { null }
-        if (scheduled !is ToolResult.Success) timerFallbackNotifications += item.id
+        // Le minuteur part dans le minuteur NATIF de l'application Horloge
+        // (ACTION_SET_TIMER) : vraie sonnerie, survit à la fermeture de Nexus.
+        // Le compte à rebours affiché reste la référence visuelle ; la
+        // notification interne ne sert QUE si l'Horloge native est absente.
+        val programmed = try { executor?.timer(seconds.toLong(), label) } catch (_: Exception) { null }
+        if (programmed !is ToolResult.Success) timerFallbackNotifications += item.id
         feedback(if (store.snapshot.settings.locale == Locale.FR) "Minuteur lancé" else "Timer started")
     }
 
@@ -1453,15 +3007,27 @@ class NexusViewModel(
         voiceReply = null
         voiceLastError = null
         setCore(CoreState.THINKING)
+        // Le tour est envoyé sur le chemin normal ; `send` est déjà protégé.
         send(text, fromVoice = true)
-        viewModelScope.launch {
-            while (_ui.value.busy || _ui.value.core != CoreState.IDLE) delay(60)
+        launchSafely {
+            var waited = 0L
+            // Attente bornée : un tour bloqué ne doit pas laisser la session
+            // vocale en THINKING pour toujours.
+            while ((_ui.value.busy || _ui.value.core != CoreState.IDLE) && waited < VOICE_TURN_TIMEOUT_MS) {
+                delay(60)
+                waited += 60
+            }
             val last = store.snapshot.messages.lastOrNull { !it.fromUser }
             val ok = last != null
             if (ok) { voiceReply = last.text } else voiceLastError = store.snapshot.messages.lastOrNull()?.text
             val cb = voiceCallback
             voiceCallback = null
-            cb?.invoke(ok)
+            runCatching { cb?.invoke(ok) }
+            if (!ok) {
+                recoverFromInternalError(
+                    IllegalStateException("tour vocal sans réponse (délai ${waited} ms)"),
+                )
+            }
         }
     }
 
@@ -1597,11 +3163,51 @@ class NexusViewModel(
     }
 
     private companion object {
+        /** Notre propre application : jamais relue comme « contexte écran ». */
+        const val OWN_PACKAGE = "com.nexus.assistant"
+
+        /** Plafond d'attente d'un tour vocal (jamais de THINKING éternel). */
+        const val VOICE_TURN_TIMEOUT_MS = 90_000L
+
+        /** Profondeur maximale d'une routine qui en lance une autre. */
+        const val MAX_ROUTINE_DEPTH = 2
+
+        /** Profondeur maximale d'une commande apprise qui en rejoue une autre. */
+        const val MAX_CUSTOM_COMMAND_DEPTH = 2
+
         /** Nombre d'échecs réseau tolérés pour un même message avant abandon. */
         const val MAX_OUTBOX_ATTEMPTS = 3
 
         /** Délai minimal entre deux vagues de réessais de la boîte d'envoi. */
         const val OUTBOX_RETRY_INTERVAL_MS = 15_000L
+
+        /**
+         * Délai avant de retenter tout seul un message gardé. Court, parce
+         * qu'un fournisseur qui a hoqueté répond souvent au coup suivant ;
+         * et borné, parce que [MAX_OUTBOX_ATTEMPTS] arrête la boucle.
+         */
+        const val OUTBOX_AUTO_RETRY_MS = 4_000L
+
+        /** Tâches qui portent sur un LIEN : la page est téléchargée avant l'IA. */
+        val LINK_TASKS = setOf(
+            AiTaskKind.SUMMARIZE,
+            AiTaskKind.TRANSLATE,
+            AiTaskKind.DEFINE,
+            AiTaskKind.EXPLAIN_ERROR,
+            AiTaskKind.EXPLAIN_CODE,
+            AiTaskKind.EXPLAIN_COMMAND,
+        )
+
+        /** Formats de code-barres produit : le numéro n'est pas un texte libre. */
+        val PRODUCT_FORMATS = setOf("EAN_13", "EAN_8", "UPC_A", "UPC_E", "CODE_128", "CODE_39")
+
+        /** Au-delà, une demande de photo oubliée n'est plus honorée. */
+        const val CAPTURE_REQUEST_TTL_MS = 120_000L
+
+        /** Enrôlement vocal : nombre de prises et durée de chacune. */
+        const val ENROLL_SAMPLES = 3
+        const val ENROLL_SECONDS = 2.5f
+        const val ENROLL_SAMPLE_RATE = 16_000
     }
 }
 

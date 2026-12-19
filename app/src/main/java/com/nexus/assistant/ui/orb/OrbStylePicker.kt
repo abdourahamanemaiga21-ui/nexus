@@ -61,6 +61,9 @@ fun OrbStylePicker(
     onToggleDynamic: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Logo « N » au centre de l'orbe (petit, translucide). */
+    logo: Boolean = true,
+    onToggleLogo: () -> Unit = {},
 ) {
     Box(
         modifier = modifier
@@ -119,6 +122,7 @@ fun OrbStylePicker(
                             theme = theme,
                             dynamic = dynamic,
                             french = french,
+                            logo = logo,
                             onClick = { onSelect(style.id) },
                             modifier = Modifier.weight(1f),
                         )
@@ -185,6 +189,34 @@ fun OrbStylePicker(
                 Switch(checked = dynamic, onCheckedChange = { onToggleDynamic() })
             }
 
+            Spacer(Modifier.height(8.dp))
+
+            // Logo « N » : petit et translucide au centre. Désactivable pour
+            // laisser l'animation seule (le défaut précédent, un N géant, a
+            // été corrigé — le logo ne masque plus le mouvement).
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(NexusDesign.Raised, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (french) "Logo au centre" else "Centre logo",
+                        color = NexusDesign.Fg,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        if (french) "« N » discret, l'animation reste visible"
+                        else "Small “N”, animation stays visible",
+                        color = NexusDesign.Dim,
+                        fontSize = 11.sp,
+                    )
+                }
+                Switch(checked = logo, onCheckedChange = { onToggleLogo() })
+            }
+
             Spacer(Modifier.height(10.dp))
 
             Text(
@@ -205,6 +237,7 @@ private fun StyleCell(
     theme: Int,
     dynamic: Boolean,
     french: Boolean,
+    logo: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -223,16 +256,23 @@ private fun StyleCell(
             .padding(top = 8.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Aperçu vivant : même moteur et mêmes couleurs que l'écran vocal.
+        // Aperçu : même moteur et mêmes couleurs que l'écran vocal, mais
+        // SEUL le style sélectionné s'anime. Quinze Canvas animés en même
+        // temps faisaient chuter l'image sur un Redmi ; les autres montrent
+        // une image fixe, parfaitement lisible.
         OrbStage(
             state = CoreState.IDLE,
             audioLevel = 0f,
             style = style.id,
             onTap = onClick,
             onLongPress = onClick,
-            modifier = Modifier.size(72.dp),
+            modifier = Modifier.size(64.dp),
             palette = OrbPalettes.at(theme),
             dynamic = dynamic,
+            active = selected,
+            // Le logo reste celui du réglage, petit et translucide : l'aperçu
+            // montre exactement ce que l'utilisateur verra.
+            showLogo = logo,
         )
         Spacer(Modifier.height(4.dp))
         Text(

@@ -1,0 +1,1556 @@
+NEXUS 0.1.7 - FICHIERS DU LOT (revue ECC)
+==============================================================================
+Chantier de la 0.1.7 : les trois écarts relevés à la livraison 0.1.6 —
+droits d'outils jamais appliqués, mots-clés cherchés en sous-chaîne, faux
+positifs du détecteur d'arnaque.
+==============================================================================
+
+CE QUI ÉTAIT CASSÉ
+------------------------------------------------------------------------------
+1) ToolGrant.filter() n'était appelé nulle part : la « table des droits » lue
+   par le prompt et les réglages ne filtrait rien, et rien ne disait que c'était
+   le cas. Un outil ajouté plus tard à un rôle serait passé tel quel.
+2) SkillCatalog.triggeredBy() et SkillSelector.matches() cherchaient les
+   mots-clés avec contains() insensible à la casse : « api » se déclenchait
+   dans « rapide » et « capitale », « doc » dans « document », « plan » dans
+   « planning ». Une phrase ordinaire partait avec un prompt de compétence
+   qui n'avait rien à voir.
+3) ScamDetector prenait tout quadruplet de forme IP pour une adresse IP
+   (« 999.1.1.1 » déclenchait « adresse IP au lieu d'un domaine ») et cherchait
+   ses drapeaux rouges en sous-chaîne (« crypto » dans « cryptographie »,
+   « urgent » dans « urgentiste ») : des faux positifs sur du texte normal.
+
+CE QUI A CHANGÉ
+------------------------------------------------------------------------------
+Nouveau module core/Words.kt : une seule détection « mot entier », partagée
+par les trois endroits (ils ne peuvent plus diverger). Frontières Unicode,
+casse et accents ignorés, pluriel français toléré (+s / +x), expressions
+multi-mots (« test unitaire »), motifs mis en cache :
+
+  Regex("""(?<![\p{L}\p{N}])${Regex.escape(mot)}(?:s|x)?(?![\p{L}\p{N}])""")
+      .containsMatchIn(motSansAccents)
+
+SkillCatalog.triggeredBy() et SkillSelector.matches() passent par
+Words.containsAny() ; ScamDetector passe par Words.contains() pour ses
+drapeaux rouges, et son isIpv4() exige maintenant chaque octet dans [0, 255].
+
+ToolGrant : doc « ÉTAT RÉEL (0.1.7) » qui dit noir sur blanc que filter()
+n'est appelé nulle part en production et que la protection vient de l'absence
+de chemin d'exécution, pas d'un filtre jamais exécuté. ToolGrantTest verrouille
+le plafond : aucun outil autre que read_screen dans une fiche de rôle, aucun
+champ outil ajouté à AIRequest sans filtre à l'entrée. ECC-NOTICE.md reprend le
+même constat en clair. Seul changement dans app/build.gradle.kts : versionCode
+8 / versionName 0.1.7 (un APK de même version est refusé par l'installateur).
+
+PREUVE
+------------------------------------------------------------------------------
+Anciens comportements remis à la main dans les 3 fichiers de production, mêmes
+tests exécutés (puis fichiers restaurés à l'identique, sha256 vérifié) :
+
+./gradlew testDebugUnitTest --tests '*SkillCatalogTest' --tests '*SkillSelectorTest' \
+    --tests '*NexusGuardsTest' --tests '*WordsTest' --tests '*ToolGrantTest'
+  BUILD FAILED in 2m 12s — 49 tests completed, 5 failed — code de sortie 1
+    SkillCatalogTest > catalogue - sous chaine ne declenche aucune competence FAILED
+    SkillSelectorTest > selection - une sous chaine n ajoute aucune competence FAILED
+    NexusGuardsTest > un quadruplet hors bornes n est pas une adresse ip FAILED
+    NexusGuardsTest > urgentiste n est pas une urgence FAILED
+    NexusGuardsTest > crypto dans cryptographie ne declenche pas FAILED
+
+Code rétabli (sha256 des 3 fichiers identiques aux fichiers livrés), mêmes 5
+classes de tests :
+  BUILD SUCCESSFUL in 1m 12s — code de sortie 0.
+
+Gardes ajoutées ou élargies : WordsTest 6 tests, ToolGrantTest 9 tests,
+NexusGuardsTest 16 tests, SkillSelectorTest 10 tests, SkillCatalogTest 8 tests.
+
+ÉTAT GLOBAL APRÈS LA DERNIÈRE ÉDITION
+------------------------------------------------------------------------------
+./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest
+  code de sortie 0
+  742 tests, 77 classes, 0 échec, 0 erreur, 0 ignoré (comptés dans les XML JUnit)
+  (0.1.6 : 722 tests, 76 classes — soit +20 tests et +1 classe)
+APK : archive de 176 entrées, signature debug validée par apksigner
+  (build-tools 34.0.0, certificat Android Debug)
+  versionName 0.1.7, versionCode 8
+  sha256 8ea1ba59642dff4c9cb384d3af39a4d4e329d2f856f599d6401423f875de89a2
+
+NON VÉRIFIÉ
+------------------------------------------------------------------------------
+- Aucun appareil adb sur cet hôte : le test instrumenté de navigation compile
+  (assembleDebugAndroidTest OK) mais ne s'exécute pas. L'installation sur le
+  téléphone est faite par l'installateur système : /data/app/.../base.apk
+  (écrit le 25/10 à 21:11:53) a pour empreinte celle de l'APK livré, donc
+  l'app tourne bien en 0.1.7 — mais les parcours visuels (chat, voix,
+  « agent revue : ») restent à dérouler à la main.
+- Le déclenchement reste à mot entier : une faute de frappe (« rapidement »)
+  ne déclenche rien. C'est voulu — un déclenchement à tort coûte un appel IA.
+- L'archive source reconstruit un APK qui n'est pas bit-à-bit identique (aucun
+  APK ne l'est) : mêmes 176 entrées, même taille décompressée 56 337 153
+  octets, empreinte différente. Vérifié ici : unzip + ./gradlew :app:assembleDebug
+  sur /tmp/nexus-zip → BUILD SUCCESSFUL in 7m 28s (sdk.dir à renseigner dans
+  local.properties, absent de l'archive à dessein).
+==============================================================================
+
+==============================================================================
+FICHIER: ECC-NOTICE.md
+(81 lignes)
+==============================================================================
+# Notice — composants adaptés d'Everything Claude Code (ECC)
+
+Nexus intègre des **démarches** issues du projet
+[Everything Claude Code](https://github.com/affaan-m/ECC) (auteur : Affaan
+Mustafa), distribué sous licence MIT.
+
+Les textes ont été **réécrits, condensés et traduits** pour tenir dans un
+prompt mobile (≤ 900 caractères par compétence) et pour respecter les
+contraintes d'Android : pas de shell, pas de système de fichiers du projet, pas
+de MCP, pas de hooks. Aucun fichier d'ECC n'est copié tel quel, aucun de ses
+scripts n'est exécuté.
+
+## Licence du projet source
+
+```
+MIT License
+
+Copyright (c) 2026 Affaan Mustafa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Correspondance compétence Nexus → source ECC
+
+| Compétence (`core/skill`) | Sources adaptées |
+|---|---|
+| `analyse-avant-action` | `skills/change-impact` |
+| `verification` | `skills/verification-loop` (MIT) |
+| `securite` | `skills/security-review`, `skills/safety-guard` |
+| `tdd` | `skills/tdd-workflow`, `rules/kotlin/testing` |
+| `auto-evaluation` | `skills/agent-self-evaluation` |
+| `kotlin-android` | `skills/kotlin-patterns`, `skills/kotlin-coroutines-flows`, `rules/kotlin/*` |
+| `android-architecture` | `skills/android-clean-architecture` |
+| `erreurs-silencieuses` | `agents/silent-failure-hunter`, `skills/error-handling` |
+| `recherche-doc` | `agents/docs-lookup` (MCP retiré), `skills/codebase-onboarding` |
+| `planification` | `agents/planner`, `skills/plan-orchestrate`, `skills/blueprint` |
+
+## Rôles Nexus → agents ECC de référence
+
+| Rôle | Agents ECC de référence |
+|---|---|
+| `DEVELOPER` | `code-architect`, `code-explorer`, `code-simplifier` |
+| `DEBUGGER` | `build-error-resolver`, `kotlin-build-resolver`, `silent-failure-hunter` |
+| `PLANNER` | `planner`, `architect` |
+| `TESTER` | `tdd-guide`, `pr-test-analyzer` |
+| `REVIEWER` | `code-reviewer`, `kotlin-reviewer`, `security-reviewer` |
+| `RESEARCHER` | `code-explorer`, `docs-lookup` |
+
+## Ce qui n'est PAS repris d'ECC
+
+- `commands/` (slash-commands Claude Code, `$ARGUMENTS`, Task tool) ;
+- `hooks/` (scripts `node -e`, `CLAUDE_PLUGIN_ROOT`) ;
+- `mcp-configs/`, `.mcp.json` (serveurs MCP, dont Context7) ;
+- `scripts/`, `ecc2/`, `docker/`, `plugins/`, `workflows/*.js` ;
+- les skills sous Apache-2.0 ou CC-BY-SA-4.0 (hors périmètre) ;
+- les agents exigeant l'écriture de fichiers, `git`, Playwright ou un
+  exécuteur de tests sur l'appareil : Nexus n'a ni shell ni espace de travail.
+
+Les rôles Nexus ne reçoivent **aucun outil** : `AIRequest` n'a pas de champ
+outil et `SpecialistRunner.run()` n'en transmet aucun. La valeur `read_screen`
+portée par `ToolGrant` dans les fiches est une **déclaration d'intention**, pas
+un filtre appliqué : `ToolGrant.filter()` n'est appelé nulle part en production
+(les tests de garde le couvrent). Les appels, SMS, réglages et suppressions
+restent dans l'agent device de Nexus, derrière `SecurityPolicy` et la
+confirmation de l'utilisateur.
+
+==============================================================================
+FICHIER: app/build.gradle.kts
+(77 lignes)
+==============================================================================
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+android {
+    namespace = "com.nexus.assistant"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.nexus.assistant"
+        minSdk = 26
+        targetSdk = 35
+        // Incrémenté à chaque correctif livré : un APK de même version que
+        // celle déjà installée est refusé par l'installateur MIUI (« app not
+        // installed » alors que l'APK est valide).
+        versionCode = 8
+        versionName = "0.1.7"
+        // Tests instrumentés : navigation et rendu Compose sur un appareil.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
+    implementation("androidx.activity:activity-compose:1.9.1")
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    // Icônes étendues : ondes, caméra, vision, web (écran vocal + navigation).
+    implementation("androidx.compose.material:material-icons-extended")
+
+    // Sérialisation JSON de la couche IA (léger, pas de client HTTP lourd).
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // Lecture locale des QR codes et codes-barres : Java pur, hors ligne,
+    // aucun service Google (le décodage ne quitte jamais le téléphone).
+    implementation("com.google.zxing:core:3.5.3")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlin:kotlin-test:2.0.21")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+
+    // Tests instrumentés (appareil réel ou émulateur) : ui-test-junit4 pour
+    // Compose, runner AndroidX pour lancer l'APK de test.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+==============================================================================
+FICHIER: app/src/main/java/com/nexus/assistant/core/Words.kt
+(46 lignes)
+==============================================================================
+package com.nexus.assistant.core
+
+import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Détection de mots-clés par **mot entier**, partagée par le catalogue de
+ * compétences (`SkillCatalog`, `SkillSelector`) et le détecteur d'arnaque
+ * (`ScamDetector`). Une seule implémentation : les trois endroits ne peuvent
+ * pas diverger.
+ *
+ * Règles :
+ *  - insensible à la casse et aux accents : « auto-évalue » = « auto-evalue » ;
+ *  - frontières de mots Unicode : « doc » ne se déclenche pas dans « document »,
+ *    « api » ni dans « rapide » ou « capitale », « plan » ni dans « planning » ;
+ *  - pluriel français toléré (+s / +x) : « couche » couvre « couches » et
+ *    « test » couvre « tests ». Sans cette tolérance, la correspondance par
+ *    mots entiers casserait les demandes réelles au pluriel ;
+ *  - expression multi-mots acceptée : « test unitaire », « effet de bord ».
+ *
+ * Pas de sonde : les motifs sont mis en cache ([patterns]).
+ */
+object Words {
+
+    /** Vrai si [keyword] apparaît dans [text] comme mot (ou expression) entier. */
+    fun contains(text: String, keyword: String): Boolean {
+        val needle = normalize(keyword)
+        if (needle.isEmpty()) return false
+        val pattern = patterns.computeIfAbsent(needle) {
+            // Frontières Unicode : lettre ou chiffre des deux côtés = refus.
+            Regex("""(?<![\p{L}\p{N}])${Regex.escape(it)}(?:s|x)?(?![\p{L}\p{N}])""")
+        }
+        return pattern.containsMatchIn(normalize(text))
+    }
+
+    /** Vrai si l'un des [keywords] apparaît comme mot entier. */
+    fun containsAny(text: String, keywords: List<String>): Boolean = keywords.any { contains(text, it) }
+
+    private val patterns = ConcurrentHashMap<String, Regex>()
+
+    private val marks = Regex("""\p{Mn}+""")
+
+    /** Minuscules sans accents : la comparaison ne dépend plus de la saisie. */
+    private fun normalize(value: String): String =
+        Normalizer.normalize(value.lowercase(), Normalizer.Form.NFD).replace(marks, "")
+}
+
+==============================================================================
+FICHIER: app/src/main/java/com/nexus/assistant/core/agent/ToolGrant.kt
+(59 lignes)
+==============================================================================
+package com.nexus.assistant.core.agent
+
+/**
+ * Droits d'outils d'un agent : liste blanche, **refus par défaut**.
+ *
+ * ÉTAT RÉEL (0.1.7) — à lire avant d'y toucher :
+ *  - [filter] n'est appelé **nulle part en production** ; il n'existe aucun
+ *    chemin par lequel un rôle spécialiste recevrait un outil (`AIRequest`
+ *    n'a aucun champ outil, `SpecialistRunner.run()` n'en transmet aucun) ;
+ *  - la protection vient donc de l'absence de chemin d'exécution, **pas** de
+ *    ce filtre — un filtre jamais appelé ne protège rien de lui-même ;
+ *  - [ToolGrant] est aujourd'hui une **déclaration d'intention** lue par le
+ *    prompt (`SpecialistPrompts.toolsLine`) et par l'utilisateur (réglages),
+ *    pas un mécanisme actif. Les tests de garde de `ToolGrantTest` échouent si
+ *    un outil autre que `read_screen` apparaît dans une fiche, ou si un champ
+ *    outil est ajouté à `AIRequest` sans filtre.
+ *
+ * Si un outil est un jour branché sur un rôle, [filter] devra être appliqué
+ * **exactement à ce point d'entrée** : un outil absent de [allowed] n'est pas
+ * seulement ignoré, il est retiré de la table fournie à [AgentRunner], donc
+ * une étape qui le demande échoue proprement (« Outil inconnu ») au lieu de
+ * s'exécuter avec des droits qu'elle n'a pas.
+ *
+ * Même alors, un rôle spécialiste ne reçoit au plus que des outils de
+ * LECTURE ([READ_ONLY] = `read_screen`). Aucune action Android, aucun envoi,
+ * aucun paiement, aucune suppression : ces gestes restent dans l'agent device
+ * existant, derrière [SecurityPolicy] et la confirmation utilisateur.
+ */
+class ToolGrant(val allowed: Set<String>) {
+
+    /** Vrai si [tool] est explicitement autorisé (casse et espaces ignorés). */
+    fun allows(tool: String): Boolean = tool.trim().lowercase() in allowed
+
+    /**
+     * Table d'outils réduite aux seuls droits accordés.
+     * Fonction **inutilisée en production** aujourd'hui (voir la doc de la
+     * classe) ; les tests de garde en prouvent le comportement.
+     */
+    fun <T> filter(tools: Map<String, T>): Map<String, T> = tools.filterKeys { allows(it) }
+
+    /** Aucun outil : le cas par défaut des rôles purement conseil. */
+    val isEmpty: Boolean get() = allowed.isEmpty()
+
+    /** Noms autorisés, triés (diagnostic et tests). */
+    fun names(): List<String> = allowed.sorted()
+
+    override fun toString(): String = "ToolGrant(${names()})"
+
+    companion object {
+        /** Aucun outil : le rôle ne peut rien déclencher. */
+        val NONE = ToolGrant(emptySet())
+
+        /** Lecture seule : regarder l'écran, jamais agir dessus. */
+        val READ_ONLY = ToolGrant(setOf("read_screen"))
+
+        /** Table vide de droits : utile pour les tests et les démonstrations. */
+        fun of(vararg tools: String): ToolGrant = ToolGrant(tools.map { it.trim().lowercase() }.toSet())
+    }
+}
+
+==============================================================================
+FICHIER: app/src/main/java/com/nexus/assistant/core/skill/SkillCatalog.kt
+(337 lignes)
+==============================================================================
+package com.nexus.assistant.core.skill
+
+import com.nexus.assistant.core.Words
+
+/**
+ * Catalogue des compétences embarquées dans Nexus.
+ *
+ * Origine : transcriptions **adaptées** d'Everything Claude Code (ECC, MIT) —
+ * voir `ECC-NOTICE.md`. Rien n'est copié depuis le harnais Claude Code : les
+ * commandes, hooks et serveurs MCP d'ECC sont inutilisables sur Android, seules
+ * les démarches (analyse d'impact, vérification, revue, TDD…) sont reprises,
+ * réécrites en consignes courtes et bornées.
+ *
+ * Catalogue compilé en Kotlin, pas en `assets/` : pas de parseur YAML ajouté,
+ * tout est testable en JVM et rien ne peut être chargé depuis un fichier
+ * modifiable à chaud.
+ */
+object SkillCatalog {
+
+    /**
+     * Toutes les compétences connues, dans l'ordre du catalogue.
+     * `lazy` : les fiches sont déclarées plus bas dans l'objet, une simple
+     * initialisation de propriété lirait des `val` pas encore affectées.
+     */
+    val all: List<NexusSkill> by lazy {
+        listOf(
+            analyseAvantAction,
+            verification,
+            securite,
+            tdd,
+            autoEvaluation,
+            kotlinAndroid,
+            androidArchitecture,
+            erreursSilencieuses,
+            rechercheDoc,
+            planification,
+        )
+    }
+
+    private val byId: Map<String, NexusSkill> by lazy { all.associateBy { it.id } }
+
+    fun byId(id: String): NexusSkill? = byId[id]
+
+    /**
+     * Compétences dont un mot-clé apparaît comme **mot entier** dans [input],
+     * dans l'ordre du catalogue (déterministe : pas de hasard, pas de score
+     * flottant). Frontières de mots, casse et accents gérés par [Words].
+     */
+    fun triggeredBy(input: String): List<NexusSkill> {
+        if (input.isBlank()) return emptyList()
+        return all.filter { skill -> Words.containsAny(input, skill.keywords) }
+    }
+
+    // --- Analyse ---------------------------------------------------------------
+
+    private val analyseAvantAction = NexusSkill(
+        id = "analyse-avant-action",
+        titleFr = "Analyse avant action",
+        titleEn = "Analyse before acting",
+        summaryFr = "Cartographier l'impact réel avant de modifier quoi que ce soit.",
+        summaryEn = "Map the real impact before changing anything.",
+        sourceEcc = "skills/change-impact",
+        keywords = listOf(
+            "modifie", "modifier", "refactor", "refactorer", "impact", "migration",
+            "remplace", "remplacer",
+            "renomme", "renommer", "architecture", "effet de bord", "risque",
+        ),
+        instructions = """
+            Avant de proposer une modification, établis le périmètre avec les éléments FOURNIS (code collé, écran lu, extrait) :
+            1. point d'entrée touché et appelants probables ;
+            2. données et formats qui changent (champs, sérialisation, préférences) ;
+            3. interface publique (signature, contrat, commande) et ses consommateurs ;
+            4. tests existants qui couvrent la zone, et ceux à ajouter ;
+            5. risque (faible/moyen/élevé), effet irréversible, retour arrière possible.
+            Ne déduis jamais une dépendance d'un nom de dossier : sans preuve, écris « non vérifié ».
+            Reste en lecture seule : aucune action Android, aucun fichier modifié.
+            Termine par une liste courte « À vérifier : … ».
+        """.trimIndent(),
+        successCriteria = listOf(
+            "périmètre et fichiers cités explicitement",
+            "dépendances appuyées sur une preuve, ou marquées non vérifiées",
+            "risque et retour arrière indiqués",
+        ),
+    )
+
+    // --- Vérification ----------------------------------------------------------
+
+    private val verification = NexusSkill(
+        id = "verification",
+        titleFr = "Vérification",
+        titleEn = "Verification",
+        summaryFr = "Six contrôles, chacun avec un verdict honnête : OK, ÉCHEC ou NON EXÉCUTÉ.",
+        summaryEn = "Six checks, each with an honest verdict: OK, FAIL or NOT RUN.",
+        sourceEcc = "skills/verification-loop",
+        keywords = listOf(
+            "vérifie", "verifie", "vérifier", "verifier", "test", "tests", "test unitaire",
+            "compile", "compiler",
+            "build", "gradle", "régression", "regression", "lint",
+        ),
+        instructions = """
+            Vérifie ce qui est réellement vérifiable, et dis le reste.
+            Pour chaque ligne, un verdict explicite : OK / ÉCHEC / NON EXÉCUTÉ.
+            1. compilation ou analyse de types (si une sortie t'est fournie) ;
+            2. tests exécutés : lesquels, combien, résultats ;
+            3. lint et avertissements connus ;
+            4. secrets en clair, journaux de données personnelles ;
+            5. diff relu : effets de bord, cas limites, gestion d'erreur.
+            Interdit : affirmer qu'un test, un build ou un lint a tourné si tu ne l'as pas vu. Nexus ne lance rien sur Android : si la preuve manque, écris NON EXÉCUTÉ et la commande exacte à lancer (par exemple ./gradlew testDebugUnitTest).
+            Termine par un tableau court Build / Tests / Sécurité / Diff, puis « Reste à faire ».
+        """.trimIndent(),
+        successCriteria = listOf(
+            "chaque contrôle a un verdict explicite",
+            "aucune exécution inventée",
+            "commandes à lancer fournies quand la preuve manque",
+        ),
+    )
+
+    // --- Sécurité --------------------------------------------------------------
+
+    private val securite = NexusSkill(
+        id = "securite",
+        titleFr = "Revue de sécurité",
+        titleEn = "Security review",
+        summaryFr = "Chercher les failles réelles, classées par gravité, avec un correctif minimal.",
+        summaryEn = "Find real flaws, ranked by severity, with a minimal fix.",
+        sourceEcc = "skills/security-review, skills/safety-guard",
+        keywords = listOf(
+            "sécurité", "securite", "fuite", "clé", "cle", "secret", "injection",
+            "permission", "auth", "authentification", "sécuriser", "securiser",
+            "chiffre", "chiffrer", "chiffrement",
+            "confidentialité", "arnaque",
+        ),
+        instructions = """
+            Passe le code fourni au crible, du plus grave au moins grave :
+            - secrets en clair (clé, jeton, mot de passe) et journaux qui les exposent ;
+            - entrées non validées (intents, deep links, WebView, chemins, SQL, shell) ;
+            - permissions Android trop larges, composants exportés sans garde, données en clair ;
+            - chiffrement maison ou mal utilisé, aléa non cryptographique ;
+            - actions destructrices (suppression, envoi, paiement) sans confirmation.
+            Pour chaque constat : gravité (critique/élevée/moyenne/faible), emplacement, correctif minimal, et ce qui reste à vérifier.
+            N'invente aucune faille : sans preuve dans le code fourni, classe en « à vérifier ».
+            Ne demande jamais une clé API et ne la répète jamais dans la réponse.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "constats classés par gravité avec emplacement",
+            "correctif minimal par constat",
+            "aucun secret répété dans la réponse",
+        ),
+    )
+
+    // --- Tests -----------------------------------------------------------------
+
+    private val tdd = NexusSkill(
+        id = "tdd",
+        titleFr = "Test d'abord",
+        titleEn = "Test first",
+        summaryFr = "Rouge → vert → refactor, sans jamais affaiblir une assertion.",
+        summaryEn = "Red → green → refactor, never weakening an assertion.",
+        sourceEcc = "skills/tdd-workflow, rules/kotlin/testing",
+        // « rouge » / « vert » retirés (0.1.7) : jargon TDD qui se déclenchait
+        // dans n'importe quelle phrase de couleur (« la peinture est rouge »).
+        keywords = listOf("tdd", "test unitaire", "test qui échoue", "couverture"),
+        instructions = """
+            Applique le cycle rouge → vert → refactor sur le code fourni :
+            1. choisis UN comportement observable, écris le test qui échoue (rouge) et explique pourquoi il échoue aujourd'hui ;
+            2. écris le plus petit changement qui le fait passer (vert) ;
+            3. nettoie sans changer le comportement, puis relance mentalement les tests.
+            Règles : un test = une assertion de comportement, structure Given/When/Then, pas de mock d'une logique interne, jamais affaiblir une assertion pour faire passer un test.
+            Si l'environnement de test n'est pas fourni, dis-le et donne le test complet à exécuter, avec la commande Gradle.
+            Termine par : tests ajoutés, tests non couverts, prochaine étape.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "test rouge décrit avant le correctif",
+            "plus petit changement possible",
+            "aucune assertion affaiblie",
+        ),
+    )
+
+    private val autoEvaluation = NexusSkill(
+        id = "auto-evaluation",
+        titleFr = "Auto-évaluation",
+        titleEn = "Self-evaluation",
+        summaryFr = "Noter sa propre réponse sur 5 axes, avec une preuve par note.",
+        summaryEn = "Score your own answer on 5 axes, with evidence per score.",
+        sourceEcc = "skills/agent-self-evaluation",
+        keywords = listOf("auto-évalue", "auto-evalue", "note ta réponse", "qualité de ta réponse"),
+        instructions = """
+            Évalue ta propre réponse sur 5 axes, chacun noté de 1 à 5 :
+            - exactitude (faits et API corrects) ;
+            - complétude (tout ce qui était demandé) ;
+            - clarté ;
+            - actionnabilité (on peut agir tout de suite) ;
+            - concision.
+            Règle de preuve : toute note inférieure à 5 cite l'élément manquant ou faux, en une phrase. Pas de note 5 sans preuve.
+            N'invente pas de reproche pour paraître modeste, et ne félicite pas : montre l'écart.
+            Termine par la seule amélioration qui change le résultat.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "cinq axes notés",
+            "preuve citée pour chaque note inférieure à 5",
+            "une amélioration concrète proposée",
+        ),
+    )
+
+    // --- Kotlin / Android ------------------------------------------------------
+
+    private val kotlinAndroid = NexusSkill(
+        id = "kotlin-android",
+        titleFr = "Kotlin et Android",
+        titleEn = "Kotlin and Android",
+        summaryFr = "Kotlin idiomatique, coroutines structurées, Compose sans piège de recomposition.",
+        summaryEn = "Idiomatic Kotlin, structured concurrency, Compose without recomposition traps.",
+        sourceEcc = "skills/kotlin-patterns, skills/kotlin-coroutines-flows, rules/kotlin",
+        keywords = listOf("kotlin", "compose", "coroutine", "flow", "suspend", "viewmodel"),
+        instructions = """
+            Code Kotlin/Android idiomatique et sûr :
+            - immuabilité par défaut (val, data class, copy) ; null-safety sans !! ;
+            - scellés (sealed interface) pour les états et les erreurs, when exhaustif ;
+            - coroutines structurées : pas de GlobalScope, annulation relayée (rethrow CancellationException), IO sur Dispatchers.IO ;
+            - Flow : stateIn avec le scope du cycle de vie, pas de collecte dans un composable sans LaunchedEffect ;
+            - Compose : état remonté, clés stables, pas de calcul lourd en recomposition, effets dans LaunchedEffect/DisposableEffect ;
+            - pas de blocage du thread principal, pas de Context fuité dans un singleton.
+            Signale la version de Kotlin/Compose supposée et ce qui dépend de la plateforme.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "aucune annulation avalée",
+            "état et erreurs modélisés sans exception nue",
+            "version supposée annoncée",
+        ),
+    )
+
+    private val androidArchitecture = NexusSkill(
+        id = "android-architecture",
+        titleFr = "Architecture Android",
+        titleEn = "Android architecture",
+        summaryFr = "Séparer présentation, domaine et données avant d'ajouter du code.",
+        summaryEn = "Separate presentation, domain and data before adding code.",
+        sourceEcc = "skills/android-clean-architecture",
+        // « couche » / « module » conservés : en mots entiers ils ne se
+        // déclenchent plus dans une phrase quelconque contenant ces lettres.
+        keywords = listOf("couche", "module", "clean", "repository", "use case", "domaine"),
+        instructions = """
+            Sépare les responsabilités avant de proposer du code :
+            - présentation (Compose/ViewModel) : état et intention, aucune règle métier ;
+            - domaine : modèles purs, cas d'usage, aucune classe Android ;
+            - données : implémentations (stockage, réseau) derrière une interface.
+            Vérifie : dépendances dans un seul sens, pas d'Android dans le domaine, pas d'accès direct au stockage depuis l'UI, erreurs modélisées (succès/échec typés) plutôt qu'exceptions non gérées.
+            Signale toute violation observée dans le code fourni, avec le plus petit correctif.
+            Ne propose pas de nouvelle couche sans besoin démontré : préfère étendre l'existant.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "sens des dépendances vérifié",
+            "violations citées avec un correctif minimal",
+            "aucune couche ajoutée sans besoin",
+        ),
+    )
+
+    // --- Erreurs ---------------------------------------------------------------
+
+    private val erreursSilencieuses = NexusSkill(
+        id = "erreurs-silencieuses",
+        titleFr = "Erreurs silencieuses",
+        titleEn = "Silent failures",
+        summaryFr = "Repérer les échecs masqués : catch vide, repli qui invente, résultat ignoré.",
+        summaryEn = "Spot hidden failures: empty catch, inventing fallbacks, ignored results.",
+        sourceEcc = "agents/silent-failure-hunter, skills/error-handling",
+        keywords = listOf("catch", "exception", "erreur silencieuse", "fallback", "avale", "avaler", "ignore l'erreur"),
+        instructions = """
+            Traque les échecs qui ne se voient pas :
+            - catch vide, catch qui renvoie une valeur par défaut sans le dire ;
+            - repli (fallback) qui masque une panne (réponse inventée, écran vide, zéro) ;
+            - résultat ignoré (Boolean non lu, Result non traité) ;
+            - erreur technique affichée brute à l'utilisateur, ou message optimiste avant le résultat réel ;
+            - nouvelle tentative sans limite, ou sans délai progressif.
+            Pour chaque cas : où, quel symptôme pour l'utilisateur, correctif (message honnête, statut typé, remontée de l'erreur, limite d'essais).
+            Ne remplace pas une erreur par un succès supposé : signale, ne masque pas.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "chaque cas localisé",
+            "symptôme utilisateur décrit",
+            "correctif qui remonte l'erreur au lieu de la masquer",
+        ),
+    )
+
+    // --- Documentation ---------------------------------------------------------
+
+    private val rechercheDoc = NexusSkill(
+        id = "recherche-doc",
+        titleFr = "Recherche et documentation",
+        titleEn = "Research and documentation",
+        summaryFr = "Répondre sur une API avec des faits vérifiables, jamais inventés.",
+        summaryEn = "Answer API questions with verifiable facts, never invented.",
+        sourceEcc = "agents/docs-lookup, skills/codebase-onboarding",
+        keywords = listOf("documentation", "doc", "api", "version", "librairie", "bibliothèque", "référence", "lien"),
+        instructions = """
+            Réponds sur une bibliothèque ou une API avec des faits vérifiables :
+            1. si un lien est fourni, appuie-toi sur son contenu réel (Nexus l'a téléchargé) et cite la section ;
+            2. sinon, dis clairement que tu réponds de mémoire, avec la version supposée ;
+            3. n'invente ni nom de fonction, ni paramètre, ni numéro de version ;
+            4. distingue ce qui est vérifié, ce qui est probable, ce qui reste à vérifier ;
+            5. termine par la commande ou la page exacte à consulter pour confirmer.
+            Pour du code, donne un exemple minimal compilable et signale les imports.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "source citée ou réponse déclarée de mémoire",
+            "aucune API inventée",
+            "moyen de vérification indiqué",
+        ),
+    )
+
+    // --- Planification ---------------------------------------------------------
+
+    private val planification = NexusSkill(
+        id = "planification",
+        titleFr = "Planification",
+        titleEn = "Planning",
+        summaryFr = "Découper en étapes vérifiables, avec dépendances, risques et retour arrière.",
+        summaryEn = "Split into verifiable steps with dependencies, risks and rollback.",
+        sourceEcc = "agents/planner, skills/plan-orchestrate, skills/blueprint",
+        keywords = listOf("plan", "planifie", "planifier", "étape", "etape", "découpe", "découper", "feuille de route", "par où commencer"),
+        instructions = """
+            Transforme la demande en plan exécutable :
+            1. reformule l'objectif et les critères de réussite observables ;
+            2. liste les fichiers/modules touchés, avec la raison ;
+            3. découpe en étapes ordonnées (max 8), chacune avec sa dépendance et son risque ;
+            4. place les tests au bon endroit (avant ou juste après l'étape concernée) ;
+            5. prévois le retour arrière pour toute étape irréversible.
+            Une étape n'existe que si elle est vérifiable : si une information manque, marque-la « à confirmer » au lieu de l'inventer.
+            N'écris pas de code dans le plan, sauf une signature indispensable.
+        """.trimIndent(),
+        successCriteria = listOf(
+            "objectif et critères observables",
+            "étapes ordonnées avec dépendance et risque",
+            "tests et retour arrière prévus",
+        ),
+    )
+}
+
+==============================================================================
+FICHIER: app/src/main/java/com/nexus/assistant/core/skill/SkillSelector.kt
+(60 lignes)
+==============================================================================
+package com.nexus.assistant.core.skill
+
+import com.nexus.assistant.core.Words
+import com.nexus.assistant.core.agent.SpecialistSpec
+
+/**
+ * Sélection déterministe des compétences d'un spécialiste.
+ *
+ * Règles (volontairement simples et vérifiables) :
+ *  1. les compétences déclarées par la fiche du rôle, dans leur ordre — elles
+ *     forment le socle et ne dépendent pas des mots de l'utilisateur ;
+ *  2. les compétences du rôle dont un mot-clé apparaît dans la demande passent
+ *     devant les autres (tri stable : l'ordre de la fiche reste l'arbitre) ;
+ *  3. s'il reste une place (ou si le socle est déjà plein), UNE compétence
+ *     hors socle déclenchée par la demande est ajoutée — ou prend la dernière
+ *     place du socle. La demande précise prime, le prompt ne grossit pas ;
+ *  4. plafond global [maxSkills] : un prompt ne grossit pas avec la demande.
+ *
+ * Aucune sélection aléatoire, aucun score flottant : deux appels identiques
+ * choisissent les mêmes compétences, ce qui rend le comportement testable.
+ */
+class SkillSelector(
+    private val catalog: List<NexusSkill> = SkillCatalog.all,
+    private val maxSkills: Int = DEFAULT_MAX_SKILLS,
+) {
+
+    /** Compétences à appliquer pour [spec] sur la demande [input]. */
+    fun forRole(spec: SpecialistSpec, input: String): List<NexusSkill> {
+        if (maxSkills <= 0) return emptyList()
+        val byId = catalog.associateBy { it.id }
+        val base = spec.skills.mapNotNull { byId[it] }
+        val baseIds = base.map { it.id }.toSet()
+
+        // Tri stable : une competence declenchee passe devant, les autres
+        // gardent l'ordre de la fiche du role.
+        val selected = base
+            .sortedByDescending { skill -> if (matches(skill, input)) 1 else 0 }
+            .take(maxSkills)
+
+        val outside = catalog.firstOrNull { it.id !in baseIds && matches(it, input) }
+            ?: return selected
+        return if (selected.size < maxSkills) {
+            selected + outside
+        } else {
+            selected.take(maxSkills - 1) + outside
+        }
+    }
+
+    /**
+     * Mot entier (frontières Unicode, casse et accents ignorés) : « api » ne
+     * se déclenche plus dans « rapide » ni dans « capitale ». Voir [Words].
+     */
+    private fun matches(skill: NexusSkill, input: String): Boolean =
+        input.isNotBlank() && Words.containsAny(input, skill.keywords)
+
+    companion object {
+        /** Deux compétences suffisent : une de socle, une déclenchée. */
+        const val DEFAULT_MAX_SKILLS = 2
+    }
+}
+
+==============================================================================
+FICHIER: app/src/main/java/com/nexus/assistant/core/tools/NexusGuards.kt
+(174 lignes)
+==============================================================================
+package com.nexus.assistant.core.tools
+
+import com.nexus.assistant.core.Words
+
+/**
+ * Partie 6 — garde-fous et rapports locaux, testables en JVM.
+ *
+ * Rien n'est deviné : chaque signal est observable (raccourcisseur, adresse
+ * IP, urgence, demande de code…). Le verdict reste prudent : Nexus signale un
+ * risque, il ne condamne pas un site à partir d'un seul indice.
+ */
+object ScamDetector {
+
+    /** Niveau de risque lisible par l'UI et la voix. */
+    enum class Risk { LOW, MEDIUM, HIGH }
+
+    data class Verdict(
+        val risk: Risk,
+        val reasons: List<String>,
+        val links: List<String>,
+    ) {
+        val suspicious: Boolean get() = risk != Risk.LOW
+    }
+
+    private val urlRe = Regex("""(?:https?://|www\.)[^\s<>"]+""", RegexOption.IGNORE_CASE)
+
+    /** Quadruplet d'octets, comparé à l'hôte seul (sans schéma, port ni chemin). */
+    private val ipRe = Regex("""\d{1,3}(?:\.\d{1,3}){3}""")
+
+    /**
+     * Un hôte n'est une adresse IP que si chaque octet tient dans [0, 255] :
+     * « 999.1.1.1 » a la forme d'une IP mais n'en est pas une, et ne doit donc
+     * pas ajouter un signal inventé au verdict.
+     */
+    private fun isIpv4(host: String): Boolean =
+        ipRe.matches(host) && host.split('.').all { octet -> octet.toIntOrNull() in 0..255 }
+
+    private val shorteners = listOf(
+        "bit.ly", "tinyurl.com", "goo.gl", "t.co", "ow.ly", "is.gd", "buff.ly",
+        "cutt.ly", "rb.gy", "shorturl.at", "bit.do", "rebrand.ly",
+    )
+    private val redFlags = listOf(
+        "mot de passe" to "demande un mot de passe",
+        "password" to "asks for a password",
+        "code de vérification" to "demande un code de vérification",
+        "verification code" to "asks for a verification code",
+        "carte bancaire" to "demande des informations bancaires",
+        "credit card" to "asks for card details",
+        "bitcoin" to "paiement en cryptomonnaie",
+        "crypto" to "crypto payment",
+        "urgent" to "pression d'urgence",
+        "immédiatement" to "pression d'urgence",
+        "immediately" to "urgency pressure",
+        "suspendu" to "compte prétendument suspendu",
+        "suspended" to "account allegedly suspended",
+        "gagné" to "promesse de gain",
+        "gagnez" to "promesse de gain",
+        "you won" to "prize promise",
+        "cliquez ici" to "invitation à cliquer",
+        "click here" to "click invitation",
+        "colis" to "faux avis de livraison",
+        "package delivery" to "fake delivery notice",
+    )
+
+    /** Analyse [text] et rend un verdict explicable. */
+    fun analyze(text: String, french: Boolean = true): Verdict {
+        val links = urlRe.findAll(text).map { it.value }.toList()
+        val reasons = mutableListOf<String>()
+
+        links.forEach { link ->
+            // Hôte seul : sans schéma, sans identifiants, sans port ni chemin.
+            val host = link.substringAfter("://")
+                .substringBefore('/')
+                .substringAfter('@')
+                .substringBefore(':')
+                .lowercase()
+            if (shorteners.any { host == it || host.endsWith(".$it") }) {
+                reasons += if (french) "lien raccourci ($host)" else "shortened link ($host)"
+            }
+            if (isIpv4(host)) {
+                reasons += if (french) "adresse IP au lieu d'un nom de domaine" else "IP address instead of a domain"
+            }
+            if (host.count { it == '-' } >= 3) {
+                reasons += if (french) "domaine à tirets multiples ($host)" else "hyphen-heavy domain ($host)"
+            }
+            if (host.endsWith(".zip") || host.endsWith(".mov")) {
+                reasons += if (french) "extension trompeuse ($host)" else "deceptive extension ($host)"
+            }
+        }
+        // Mots entiers (frontières Unicode, casse et accents ignorés) : « crypto »
+        // ne se déclenche plus dans « cryptographie » ni « urgent » dans
+        // « urgentiste ». Même fonction partagée que les compétences (Words).
+        redFlags.forEach { (needle, reason) ->
+            if (Words.contains(text, needle)) reasons += reason
+        }
+
+        val risk = when {
+            reasons.size >= 3 -> Risk.HIGH
+            reasons.isNotEmpty() -> Risk.MEDIUM
+            else -> Risk.LOW
+        }
+        return Verdict(risk, reasons.distinct(), links)
+    }
+
+    /** Phrase affichée/parlée. Les limites sont dites : ce n'est pas un antivirus. */
+    fun report(verdict: Verdict, french: Boolean): String {
+        val head = when (verdict.risk) {
+            Risk.HIGH -> if (french) "Risque élevé d'arnaque." else "High scam risk."
+            Risk.MEDIUM -> if (french) "Signaux suspects." else "Suspicious signals."
+            Risk.LOW -> if (french) "Aucun signal évident." else "No obvious signal."
+        }
+        val body = if (verdict.reasons.isEmpty()) "" else " " + verdict.reasons.joinToString(" ; ")
+        val tail = if (french) {
+            " Je ne remplace pas un antivirus : n'ouvre pas le lien si tu as un doute."
+        } else {
+            " I'm not an antivirus: don't open the link if in doubt."
+        }
+        return head + body + tail
+    }
+}
+
+/** Ligne d'un rapport d'espace (fichier, dossier ou application). */
+data class SpaceItem(val label: String, val bytes: Long)
+
+/**
+ * Rapport d'espace : trie les plus gros consommateurs et explique quoi faire.
+ * Le calcul vient d'Android ; la mise en forme et le tri sont purs.
+ */
+object SpaceReport {
+
+    fun sorted(items: List<SpaceItem>, limit: Int = 10): List<SpaceItem> =
+        items.sortedByDescending { it.bytes }.take(limit)
+
+    fun format(items: List<SpaceItem>, freeBytes: Long?, french: Boolean): String {
+        if (items.isEmpty()) {
+            return if (french) "Je n'ai trouvé aucun élément volumineux accessible."
+            else "I found no large accessible items."
+        }
+        val header = if (french) "Les plus gros éléments accessibles :" else "Largest accessible items:"
+        val lines = sorted(items).joinToString("\n") { "• ${it.label} — ${DeviceControl.bytes(it.bytes, french)}" }
+        val free = freeBytes?.let {
+            if (french) "\nEspace libre : ${DeviceControl.bytes(it, true)}."
+            else "\nFree space: ${DeviceControl.bytes(it, false)}."
+        }.orEmpty()
+        val hint = if (french) {
+            "\nTu peux supprimer les fichiers listés depuis leur application ; Nexus ne supprime rien sans ton accord."
+        } else {
+            "\nYou can delete the listed files from their app; Nexus deletes nothing without your approval."
+        }
+        return "$header\n$lines$free$hint"
+    }
+}
+
+/** Mise en forme de l'historique des commandes (pur). */
+object HistoryReport {
+
+    fun format(
+        records: List<com.nexus.assistant.core.local.CommandRecord>,
+        french: Boolean,
+        limit: Int = 10,
+    ): String {
+        if (records.isEmpty()) {
+            return if (french) "Aucune commande enregistrée pour l'instant." else "No command recorded yet."
+        }
+        val head = if (french) "Dernières commandes :" else "Recent commands:"
+        val formatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        val lines = records.take(limit).joinToString("\n") { record ->
+            val time = formatter.format(java.util.Date(record.atMillis))
+            val outcome = record.outcome.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+            "• $time · ${record.text}$outcome"
+        }
+        return "$head\n$lines"
+    }
+}
+
+==============================================================================
+FICHIER: app/src/test/java/com/nexus/assistant/core/WordsTest.kt
+(58 lignes)
+==============================================================================
+package com.nexus.assistant.core
+
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * La détection de mots-clés doit déclencher sur un mot entier, jamais sur une
+ * sous-chaîne : « api » dans « rapide », « doc » dans « document », « plan »
+ * dans « planning » sont des faux positifs observés en 0.1.6.
+ */
+class WordsTest {
+
+    @Test
+    fun `mot entier - sous chaine rejetee`() {
+        assertFalse(Words.contains("c'est rapide", "api"))
+        assertFalse(Words.contains("une capitale", "api"))
+        assertFalse(Words.contains("je lis ce document", "doc"))
+        assertFalse(Words.contains("un planning de trois jours", "plan"))
+        assertFalse(Words.contains("la cryptographie progresse", "crypto"))
+        assertFalse(Words.contains("l'urgentiste est venu", "urgent"))
+    }
+
+    @Test
+    fun `mot entier - mot seul accepte`() {
+        assertTrue(Words.contains("quelle api utiliser", "api"))
+        assertTrue(Words.contains("voici le document demandé", "document"))
+        assertTrue(Words.contains("ce plan est clair", "plan"))
+    }
+
+    @Test
+    fun `accents et casse ignores`() {
+        assertTrue(Words.contains("AUTO-Evalue ta réponse", "auto-évalue"))
+        assertTrue(Words.contains("auto-évalue ta réponse", "auto-evalue"))
+        assertTrue(Words.contains("Il faut VERIFIER le code", "verifier"))
+        assertTrue(Words.contains("verifier le code", "vérifier"))
+    }
+
+    @Test
+    fun `pluriel francais tolere`() {
+        assertTrue(Words.contains("ce module a plusieurs couches", "couche"))
+        assertTrue(Words.contains("regarde les tests", "test"))
+        assertFalse(Words.contains("un plan", "plans"))
+    }
+
+    @Test
+    fun `expression multi mots fonctionne`() {
+        assertTrue(Words.contains("écris un test unitaire s'il te plaît", "test unitaire"))
+        assertTrue(Words.contains("quel est l'effet de bord ?", "effet de bord"))
+        assertFalse(Words.contains("un test rapide", "test unitaire"))
+    }
+
+    @Test
+    fun `mot cle vide ou texte vide ne declenche rien`() {
+        assertFalse(Words.contains("n'importe quoi", ""))
+        assertFalse(Words.contains("", "test"))
+    }
+}
+
+==============================================================================
+FICHIER: app/src/test/java/com/nexus/assistant/core/agent/ToolGrantTest.kt
+(114 lignes)
+==============================================================================
+package com.nexus.assistant.core.agent
+
+import com.nexus.assistant.ai.AIOrchestrator
+import com.nexus.assistant.ai.AIReply
+import com.nexus.assistant.ai.AIRequest
+import com.nexus.assistant.ai.AiResult
+import com.nexus.assistant.core.ToolResult
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class ToolGrantTest {
+
+    private fun tools(): Map<String, AgentRunner.AgentTool> = mapOf(
+        "read_screen" to AgentRunner.AgentTool { ToolResult.Success("ok") },
+        "call" to AgentRunner.AgentTool { ToolResult.Success("ok") },
+        "sms" to AgentRunner.AgentTool { ToolResult.Success("ok") },
+    )
+
+    @Test
+    fun `grant - refus par defaut d un outil non liste`() {
+        val grant = ToolGrant.READ_ONLY
+        assertTrue(grant.allows("read_screen"))
+        assertFalse(grant.allows("call"))
+        assertFalse(grant.allows("sms"))
+        assertFalse(grant.allows("outil_invente"))
+    }
+
+    @Test
+    fun `grant - casse et espaces ignores`() {
+        val grant = ToolGrant.of("Read_Screen")
+        assertTrue(grant.allows(" read_screen "))
+        assertTrue(grant.allows("READ_SCREEN"))
+    }
+
+    @Test
+    fun `grant - filtrage de la table d outils`() {
+        val filtered = ToolGrant.READ_ONLY.filter(tools())
+        assertEquals(listOf("read_screen"), filtered.keys.toList())
+        assertFalse(filtered.containsKey("call"))
+    }
+
+    @Test
+    fun `grant - aucun droit ne laisse aucune table`() {
+        val filtered = ToolGrant.NONE.filter(tools())
+        assertTrue(filtered.isEmpty())
+        assertTrue(ToolGrant.NONE.isEmpty)
+    }
+
+    @Test
+    fun `grant - noms tries pour le diagnostic`() {
+        assertEquals(listOf("call", "read_screen"), ToolGrant.of("read_screen", "call").names())
+        assertEquals("ToolGrant([call])", ToolGrant.of("call").toString())
+    }
+
+    // --- Gardes 0.1.7 : l'état décrit doit rester vrai ---------------------------
+    // Constat : ToolGrant.filter() n'est appelé nulle part en production. Ces
+    // tests font échouer la suite si la situation change SANS filtre.
+
+    @Test
+    fun `garde - aucun role ne porte un outil autre que read_screen`() {
+        SpecialistRegistry().all().forEach { spec ->
+            val extra = spec.tools.names().filter { it != "read_screen" }
+            assertTrue(
+                extra.isEmpty(),
+                "${spec.specialist} déclare un outil inattendu : $extra",
+            )
+        }
+    }
+
+    @Test
+    fun `garde - AIRequest ne porte aucun champ outil`() {
+        val names = AIRequest::class.java.declaredFields.map { it.name }
+        assertTrue(
+            names.none { it.contains("tool", ignoreCase = true) },
+            "AIRequest contient un champ outil, or aucun filtre n'est appliqué : $names",
+        )
+    }
+
+    @Test
+    fun `garde - le runner construit un AIRequest sans outil`() = runTest {
+        val seen = mutableListOf<AIRequest>()
+        val ai = object : AIOrchestrator {
+            override suspend fun complete(request: AIRequest): AiResult {
+                seen += request
+                return AiResult.success(AIReply("ok", "gemini"))
+            }
+        }
+        SpecialistRunner(orchestrator = { ai })
+            .run(Specialist.REVIEWER, "relis ce code", "BASE", fr = true)
+
+        assertEquals(1, seen.size, "exactement un appel IA")
+        val names = seen.first().javaClass.declaredFields.map { it.name }
+        assertTrue(
+            names.none { it.contains("tool", ignoreCase = true) },
+            "requête porte un champ outil sans filtre : $names",
+        )
+    }
+
+    @Test
+    fun `garde - aucun role ne recoit outil si filter ne s applique nulle part`() {
+        // Contrat de secours : même si un jour une table d'outils existait,
+        // appliquer le grant du rôle la viderait de tout ce qui n'est pas lu.
+        SpecialistRegistry().all().forEach { spec ->
+            val filtered = spec.tools.filter(tools())
+            assertTrue(
+                filtered.keys.all { spec.tools.allows(it) },
+                "${spec.specialist} laisserait passer un outil non accordé : ${filtered.keys}",
+            )
+        }
+    }
+}
+
+==============================================================================
+FICHIER: app/src/test/java/com/nexus/assistant/core/skill/SkillCatalogTest.kt
+(123 lignes)
+==============================================================================
+package com.nexus.assistant.core.skill
+
+import com.nexus.assistant.core.agent.SpecialistRegistry
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Catalogue de compétences : ce qui doit être vrai pour TOUTES les entrées,
+ * pas seulement pour une. Un test générique attrape une compétence ajoutée
+ * plus tard sans budget ni critère.
+ *
+ * Convention du projet : noms de tests ASCII.
+ */
+class SkillCatalogTest {
+
+    @Test
+    fun `catalogue - dix competences uniques et completes`() {
+        val all = SkillCatalog.all
+        assertEquals(10, all.size)
+        assertEquals(all.size, all.map { it.id }.toSet().size, "identifiants dupliques")
+        all.forEach { skill ->
+            assertTrue(skill.id.isNotBlank())
+            assertTrue(skill.titleFr.isNotBlank() && skill.titleEn.isNotBlank())
+            assertTrue(skill.summaryFr.isNotBlank() && skill.summaryEn.isNotBlank())
+            assertTrue(skill.successCriteria.isNotEmpty(), "sans critere : ${skill.id}")
+            assertTrue(skill.sourceEcc.isNotBlank(), "sans attribution : ${skill.id}")
+            assertEquals("MIT", skill.licence)
+        }
+    }
+
+    @Test
+    fun `catalogue - chaque competence tient dans le budget de prompt`() {
+        SkillCatalog.all.forEach { skill ->
+            assertTrue(
+                skill.instructions.length <= NexusSkill.MAX_INSTRUCTIONS,
+                "${skill.id} depasse ${NexusSkill.MAX_INSTRUCTIONS} caracteres " +
+                    "(${skill.instructions.length})",
+            )
+            assertTrue(skill.instructions.length > 80, "${skill.id} est trop vague")
+        }
+    }
+
+    @Test
+    fun `catalogue - acces par identifiant`() {
+        assertNotNull(SkillCatalog.byId("verification"))
+        assertEquals("securite", SkillCatalog.byId("securite")?.id)
+        assertNull(SkillCatalog.byId("inexistante"))
+    }
+
+    @Test
+    fun `catalogue - mots cles declenchent la bonne competence`() {
+        assertEquals(
+            listOf("verification"),
+            SkillCatalog.triggeredBy("vérifie ce code avant de livrer").map { it.id },
+        )
+        // « fuite » et « clé » declenchent la securite en premier (ordre du catalogue).
+        val security = SkillCatalog.triggeredBy("il y a une fuite de clé API ?").map { it.id }
+        assertEquals("securite", security.first())
+        assertTrue(security.contains("securite"))
+        // Insensible a la casse.
+        assertTrue(SkillCatalog.triggeredBy("TDD sur cette fonction").any { it.id == "tdd" })
+    }
+
+    @Test
+    fun `catalogue - chaque competence est rattachee a au moins un role`() {
+        val referenced = SpecialistRegistry().all().flatMap { it.skills }.toSet()
+        val orphans = SkillCatalog.all.map { it.id }.filterNot { it in referenced }
+        assertEquals(emptyList(), orphans, "competences sans role : $orphans")
+    }
+
+    @Test
+    fun `catalogue - sous chaine ne declenche aucune competence`() {
+        // 0.1.6 : « api » se déclenchait dans « rapide » et « capitale »,
+        // « doc » dans « document », « plan » dans « planning ».
+        assertFalse(
+            SkillCatalog.triggeredBy("c'est rapide").any { it.id == "recherche-doc" },
+            "« rapide » ne doit pas déclencher la recherche-doc",
+        )
+        assertFalse(
+            SkillCatalog.triggeredBy("une capitale paisible").any { it.id == "recherche-doc" },
+            "« capitale » ne doit pas déclencher la recherche-doc",
+        )
+        assertFalse(
+            SkillCatalog.triggeredBy("je lis ce document").any { it.id == "recherche-doc" },
+            "« document » ne doit pas déclencher la recherche-doc",
+        )
+        assertFalse(
+            SkillCatalog.triggeredBy("un planning de trois jours").any { it.id == "planification" },
+            "« planning » ne doit pas déclencher la planification",
+        )
+        assertFalse(
+            SkillCatalog.triggeredBy("la peinture est rouge et verte").any { it.id == "tdd" },
+            "« rouge » / « vert » ne doivent pas déclencher le TDD",
+        )
+    }
+
+    @Test
+    fun `catalogue - mot entier declenche quand meme`() {
+        assertTrue(
+            SkillCatalog.triggeredBy("quelle api utiliser pour cet écran ?")
+                .any { it.id == "recherche-doc" },
+        )
+        assertTrue(
+            SkillCatalog.triggeredBy("fais un test unitaire de cette classe")
+                .any { it.id == "tdd" },
+            "l'expression multi-mots « test unitaire » doit fonctionner",
+        )
+        assertFalse(
+            SkillCatalog.triggeredBy("un colis arrive demain").isNotEmpty(),
+            "le catalogue ne contient aucune compétence « colis »",
+        )
+    }
+
+    @Test
+    fun `catalogue - une demande sans mot cle ne declenche rien`() {
+        assertEquals(emptyList(), SkillCatalog.triggeredBy("bonjour, ça va ?"))
+        assertEquals(emptyList(), SkillCatalog.triggeredBy("   "))
+    }
+}
+
+==============================================================================
+FICHIER: app/src/test/java/com/nexus/assistant/core/skill/SkillSelectorTest.kt
+(102 lignes)
+==============================================================================
+package com.nexus.assistant.core.skill
+
+import com.nexus.assistant.core.agent.Specialist
+import com.nexus.assistant.core.agent.SpecialistRegistry
+import com.nexus.assistant.core.agent.SpecialistSpec
+import com.nexus.assistant.core.agent.ToolGrant
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class SkillSelectorTest {
+
+    private val registry = SpecialistRegistry()
+
+    private fun spec(vararg skills: String) = SpecialistSpec(
+        specialist = Specialist.DEVELOPER,
+        mission = "test",
+        skills = skills.toList(),
+        tools = ToolGrant.NONE,
+        successCriteria = listOf("critere"),
+    )
+
+    @Test
+    fun `selection - le socle du role passe en premier et respecte le plafond`() {
+        val selector = SkillSelector(maxSkills = 2)
+        val chosen = selector.forRole(registry.spec(Specialist.DEVELOPER), "écris une fonction")
+        // DEVELOPER : kotlin-android, erreurs-silencieuses, analyse-avant-action
+        assertEquals(listOf("kotlin-android", "erreurs-silencieuses"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - un mot cle ajoute une competence hors socle`() {
+        val selector = SkillSelector(maxSkills = 2)
+        val chosen = selector.forRole(spec("planification"), "vérifie ce code")
+        assertEquals(listOf("planification", "verification"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - une competence deja dans le socle n est pas dupliquee`() {
+        val selector = SkillSelector(maxSkills = 3)
+        val chosen = selector.forRole(spec("verification"), "vérifie ce code")
+        assertEquals(listOf("verification"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - la competence du role declenchee passe devant`() {
+        val chosen = SkillSelector(maxSkills = 2).forRole(
+            registry.spec(Specialist.DEVELOPER),
+            "ce module a plusieurs couches",
+        )
+        // « module » / « couche » declenchent android-architecture, qui passe
+        // devant le socle generique sans en doubler la taille.
+        assertEquals(listOf("android-architecture", "kotlin-android"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - une competence hors socle prend la derniere place`() {
+        val chosen = SkillSelector(maxSkills = 2).forRole(
+            registry.spec(Specialist.DEVELOPER),
+            "vérifie ce code avant de livrer",
+        )
+        // « vérifie » n'est pas dans le socle du développeur : il prend la
+        // dernière place, sans dépasser le plafond.
+        assertEquals(listOf("kotlin-android", "verification"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - plafond zero ne selectionne rien`() {
+        assertEquals(emptyList(), SkillSelector(maxSkills = 0).forRole(spec("tdd"), "test"))
+    }
+
+    @Test
+    fun `selection - identifiant inconnu ignore sans planter`() {
+        // Aucun mot cle dans la demande : seul le socle valide reste.
+        val chosen = SkillSelector().forRole(spec("inexistante", "tdd"), "bonjour")
+        assertEquals(listOf("tdd"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - une sous chaine n ajoute aucune competence`() {
+        val selector = SkillSelector(maxSkills = 2)
+        val chosen = selector.forRole(spec("planification"), "c'est rapide")
+        assertEquals(listOf("planification"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - un mot entier ajoute la competence hors socle`() {
+        val selector = SkillSelector(maxSkills = 2)
+        val chosen = selector.forRole(spec("planification"), "quelle api utiliser ?")
+        assertEquals(listOf("planification", "recherche-doc"), chosen.map { it.id })
+    }
+
+    @Test
+    fun `selection - deterministe sur deux appels identiques`() {
+        val selector = SkillSelector()
+        val input = "vérifie et corrige ce code"
+        val a = selector.forRole(registry.spec(Specialist.REVIEWER), input).map { it.id }
+        val b = selector.forRole(registry.spec(Specialist.REVIEWER), input).map { it.id }
+        assertEquals(a, b)
+        assertTrue(a.isNotEmpty())
+    }
+}
+
+==============================================================================
+FICHIER: app/src/test/java/com/nexus/assistant/core/tools/NexusGuardsTest.kt
+(147 lignes)
+==============================================================================
+package com.nexus.assistant.core.tools
+
+import com.nexus.assistant.core.local.CommandRecord
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Chaque signal du détecteur doit être réellement observable : une règle qui ne
+ * se déclenche jamais donnerait une fausse impression de protection.
+ */
+class NexusGuardsTest {
+
+    @Test
+    fun `une adresse ip brute est signalee meme suivie d un chemin`() {
+        val verdict = ScamDetector.analyze("Va sur http://192.168.10.7/verifier pour confirmer")
+
+        assertTrue(
+            "l'adresse IP doit être signalée : ${verdict.reasons}",
+            verdict.reasons.any { it.contains("IP") },
+        )
+    }
+
+    @Test
+    fun `une adresse ip avec port est signalee`() {
+        val verdict = ScamDetector.analyze("http://10.0.0.12:8080/paiement")
+
+        assertTrue(verdict.reasons.any { it.contains("IP") })
+    }
+
+    @Test
+    fun `un quadruplet hors bornes n est pas une adresse ip`() {
+        val verdict = ScamDetector.analyze("Va sur https://999.1.1.1/verifier")
+
+        assertFalse(
+            "999.1.1.1 n'est pas une adresse IP valide : ${verdict.reasons}",
+            verdict.reasons.any { it.contains("IP") },
+        )
+        assertEquals(ScamDetector.Risk.LOW, verdict.risk)
+    }
+
+    @Test
+    fun `une adresse ip valide reste signalee`() {
+        val verdict = ScamDetector.analyze("Va sur http://192.168.10.7/verifier")
+
+        assertTrue(verdict.reasons.any { it.contains("IP") })
+    }
+
+    @Test
+    fun `crypto dans cryptographie ne declenche pas`() {
+        val verdict = ScamDetector.analyze("La cryptographie est un sujet sérieux.")
+
+        assertTrue("${verdict.reasons}", verdict.reasons.none { it.contains("cryptomonnaie") })
+        assertEquals(ScamDetector.Risk.LOW, verdict.risk)
+    }
+
+    @Test
+    fun `urgentiste n est pas une urgence`() {
+        val verdict = ScamDetector.analyze("L'urgentiste a examiné le patient.")
+
+        assertTrue("${verdict.reasons}", verdict.reasons.isEmpty())
+        assertEquals(ScamDetector.Risk.LOW, verdict.risk)
+    }
+
+    @Test
+    fun `colis en mot entier declenche`() {
+        val verdict = ScamDetector.analyze("un colis arrive demain")
+
+        assertTrue("${verdict.reasons}", verdict.reasons.contains("faux avis de livraison"))
+    }
+
+    @Test
+    fun `un message ordinaire sans signal reste bas`() {
+        val verdict = ScamDetector.analyze("Je viens d'acheter un vélo rouge et vert.")
+
+        assertEquals(ScamDetector.Risk.LOW, verdict.risk)
+        assertTrue("${verdict.reasons}", verdict.reasons.isEmpty())
+    }
+
+    @Test
+    fun `un domaine a tirets multiples est signale`() {
+        val verdict = ScamDetector.analyze("https://secure-login-bank-verify.com/")
+
+        assertTrue(verdict.reasons.any { it.contains("tirets") })
+    }
+
+    @Test
+    fun `une extension trompeuse est signalee`() {
+        val verdict = ScamDetector.analyze("https://facture.zip/telecharger")
+
+        assertTrue(verdict.reasons.any { it.contains("trompeuse") })
+    }
+
+    @Test
+    fun `un raccourcisseur en sous domaine est signale`() {
+        val verdict = ScamDetector.analyze("https://go.bit.ly/xyz")
+
+        assertTrue(verdict.reasons.any { it.contains("raccourci") })
+    }
+
+    @Test
+    fun `trois signaux suffisent pour un risque eleve sans doublon`() {
+        val verdict = ScamDetector.analyze(
+            "URGENT : votre compte est suspendu, cliquez ici https://bit.ly/abc",
+        )
+
+        assertEquals(ScamDetector.Risk.HIGH, verdict.risk)
+        assertEquals(verdict.reasons.size, verdict.reasons.distinct().size)
+        assertTrue(verdict.suspicious)
+    }
+
+    @Test
+    fun `un message ordinaire ne declenche rien`() {
+        val verdict = ScamDetector.analyze("Réunion demain à 9 h dans la salle 2.")
+
+        assertEquals(ScamDetector.Risk.LOW, verdict.risk)
+        assertTrue(verdict.reasons.isEmpty())
+        assertFalse(verdict.suspicious)
+    }
+
+    @Test
+    fun `le rapport anglais reste prudent`() {
+        val verdict = ScamDetector.analyze("click here https://bit.ly/abc", french = false)
+        val report = ScamDetector.report(verdict, french = false)
+
+        assertTrue(report.contains("not an antivirus"))
+        assertTrue(report.contains("shortened link"))
+    }
+
+    @Test
+    fun `l historique vide est dit clairement`() {
+        assertTrue(HistoryReport.format(emptyList(), french = true).contains("Aucune commande"))
+        assertTrue(HistoryReport.format(emptyList(), french = false).contains("No command"))
+    }
+
+    @Test
+    fun `l historique garde le texte et le resultat`() {
+        val text = HistoryReport.format(
+            listOf(CommandRecord("ouvre WhatsApp", 0L, "réussite")),
+            french = true,
+        )
+
+        assertTrue(text.contains("ouvre WhatsApp"))
+        assertTrue(text.contains("réussite"))
+    }
+}
+
+==============================================================================
+LIVRABLES
+==============================================================================
+Tous les fichiers sont aussi copiés dans /sdcard/Download/ (partage facile).
+
+dist/Nexus-0.1.7-debug.apk
+  16728634 octets
+  sha256 8ea1ba59642dff4c9cb384d3af39a4d4e329d2f856f599d6401423f875de89a2
+dist/Nexus-0.1.7-source.zip
+  899876 octets
+  sha256 04e5cc1e78dc0f7b50a9db9476e90ead81d7cb02e3a507628dc3cb44b7a200d4
+dist/Nexus-0.1.7-TOUT-LE-CODE.txt
+  1874954 octets
+  sha256 4854377073a33fad146af50efc5bba53ce3a5b49c6e8f6fa3a32932867416861
+dist/Nexus-0.1.7-CHANGEMENTS.txt
+  (ce fichier — son empreinte change dès qu'on le modifie)
+
+L'archive source se reconstruit sans le dépôt :
+  unzip Nexus-0.1.7-source.zip -d nexus && cd nexus
+  echo "sdk.dir=..." > local.properties     (SDK Android requis)
+  ./gradlew :app:assembleDebug
+Vérifié ici : l'archive extraite produit un APK aux 176 mêmes entrées que celui
+livré et la même taille décompressée (56 333 569 octets pour la 0.1.6,
+56 337 153 octets pour la 0.1.7).
+==============================================================================

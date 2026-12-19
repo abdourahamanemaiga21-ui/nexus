@@ -63,12 +63,38 @@ class NexusReplyReceiver : BroadcastReceiver() {
                 NexusBackgroundExecutor.alarm(context, local.hour, local.minute)
             is com.nexus.assistant.core.local.LocalIntent.DeviceSettings ->
                 NexusBackgroundExecutor.openSettings(context, local.key)
+            is com.nexus.assistant.core.local.LocalIntent.SetVolume,
+            is com.nexus.assistant.core.local.LocalIntent.AdjustVolume,
+            is com.nexus.assistant.core.local.LocalIntent.MuteVolume,
+            is com.nexus.assistant.core.local.LocalIntent.SetBrightness,
+            is com.nexus.assistant.core.local.LocalIntent.AdjustBrightness,
+            is com.nexus.assistant.core.local.LocalIntent.BatteryStatus,
+            is com.nexus.assistant.core.local.LocalIntent.StorageStatus,
+            ->
+                NexusBackgroundExecutor.device(context, local, fr)
             is com.nexus.assistant.core.local.LocalIntent.CalendarEvent ->
                 NexusBackgroundExecutor.calendar(context, local)
+            is com.nexus.assistant.core.local.LocalIntent.Agenda ->
+                NexusBackgroundExecutor.agenda(context, local.question)
+            is com.nexus.assistant.core.local.LocalIntent.Messages ->
+                if (fr) {
+                    "Ouvre Nexus pour la lecture des messages ${local.channel.label(true)} : " +
+                        "tu y valideras les réponses avant tout envoi."
+                } else {
+                    "Open Nexus to read ${local.channel.label(false)} messages: " +
+                        "you confirm the replies there before anything is sent."
+                }
+            is com.nexus.assistant.core.local.LocalIntent.SplitScreen ->
+                NexusBackgroundExecutor.splitScreen(context, local.first, local.second, fr)
+            is com.nexus.assistant.core.local.LocalIntent.FloatingWindow ->
+                NexusBackgroundExecutor.floatingWindow(context, local.name, fr)
             is com.nexus.assistant.core.local.LocalIntent.TapOn ->
                 if (fr) "Ouvre Nexus pour cette action (accessibilité)." else "Open Nexus for this (accessibility)."
             is com.nexus.assistant.core.local.LocalIntent.GlobalAction ->
                 if (fr) "Ouvre Nexus pour cette action (accessibilité)." else "Open Nexus for this (accessibility)."
+            is com.nexus.assistant.core.local.LocalIntent.Quick ->
+                if (fr) "Ouvre Nexus pour cette commande : elle a besoin de l'écran ou de l'IA."
+                else "Open Nexus for this command: it needs the screen or the AI."
             null ->
                 if (fr) "Ouvre Nexus pour cette question (IA complète)." else "Open Nexus for that (full AI)."
         }

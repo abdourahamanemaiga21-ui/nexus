@@ -16,6 +16,7 @@ import com.nexus.assistant.ai.AiEngineRegistry
 import com.nexus.assistant.ai.SecureApiKeyStore
 import com.nexus.assistant.android.AndroidActionExecutor
 import com.nexus.assistant.android.AndroidGateways
+import com.nexus.assistant.android.AndroidMessages
 import com.nexus.assistant.android.AndroidScreenGateway
 import com.nexus.assistant.android.ConnectionMonitor
 import com.nexus.assistant.android.NotificationHelper
@@ -39,9 +40,11 @@ import com.nexus.assistant.voice.AndroidTTSManager
  */
 class MainActivity : ComponentActivity() {
 
-    private companion object {
+    companion object {
         const val PREFS_PERMS = "nexus_perms"
         const val KEY_NOTIF_ASKED = "notif_asked"
+        /** Commande différée livrée par l'alarme (NexusDeferredReceiver). */
+        const val EXTRA_DEFERRED_COMMAND = "deferred_command"
     }
 
     private val viewModel: NexusViewModel by viewModels {
@@ -55,9 +58,10 @@ class MainActivity : ComponentActivity() {
                 // services compatibles OpenAI (OpenAI, Groq, xAI, OpenRouter,
                 // Mistral, DeepSeek, Cerebras, Anthropic). Le moteur principal
                 // est choisi dans les réglages, les autres moteurs configurés
-                // servent de secours. Délais courts : 12 s par moteur, bascule
-                // dès 4 s de lenteur, plafond de 25 s pour un tour. Les photos
-                // sont routées vers un moteur qui sait les lire.
+                // servent de secours. 20 s par moteur (une vraie génération
+                // dépasse souvent 12 s), bascule dès 4 s de lenteur, plafond de
+                // 35 s pour un tour. Les photos sont routées vers un moteur qui
+                // sait les lire.
                 val engines = AiEngineRegistry(keys = keyStore)
 
                 // Persistance locale du nouveau Nexus (réglages/mémoire/chat).
@@ -75,14 +79,45 @@ class MainActivity : ComponentActivity() {
                     settingsLauncher = AndroidGateways.AndroidSettingsLauncher(appContext),
                     calendarLauncher = AndroidGateways.AndroidCalendarLauncher(appContext),
                     mediaGateway = AndroidGateways.AndroidMediaControllerGateway(appContext),
+                    // Multi-fenêtrage : écran partagé et fenêtres flottantes,
+                    // avec vérification réelle des capacités de l'appareil.
+                    multiWindow = AndroidGateways.AndroidMultiWindowGateway(appContext),
                     emailLauncher = AndroidGateways.AndroidEmailLauncher(appContext),
                     // Carnet d'adresses : « appelle Maman » / « envoie un SMS à
-                    // Maman » résolus par le nom, pas seulement par numéro.
+                    // Maman » résolus par le nom, pas seulement par numéro ;
+                    // les libellés (Orange, Malitel…) sont gérés aussi.
                     contacts = AndroidGateways.AndroidContactResolver(appContext),
+                    // Horloge native : alarmes et minuteurs réellement posés
+                    // dans l'application Horloge (vraies sonneries).
+                    nativeClock = AndroidGateways.AndroidNativeClockGateway(appContext),
+                    // Calendrier CalendarContract : lecture d'agenda et création
+                    // directe d'événements (avec rappel Android).
+                    calendar = AndroidGateways.AndroidCalendarStore(appContext),
                 )
 
                 // Vision écran : accessibilité (lecture/tap/défilement/global).
                 val screen = AndroidScreenGateway(appContext)
+
+                // Partie 4 : lecture et réponse aux messages, canal par canal.
+                //  - SMS  : ContentResolver natif (READ_SMS), sans ouvrir l'app ;
+                //  - Gmail : API officielle + OAuth, en arrière-plan ;
+                //  - WhatsApp : service d'accessibilité uniquement.
+                val gmailAccount = AndroidMessages.GoogleAccountStore(appContext)
+                val gmailReader = AndroidMessages.AndroidGmailReader(appContext, gmailAccount)
+                val whatsApp = AndroidMessages.AndroidWhatsAppGateway(
+                    appContext,
+                    AndroidGateways.AndroidAppLauncher(appContext),
+                )
+                val messageReader = AndroidMessages.AndroidMessageRouter(
+                    sms = AndroidMessages.AndroidSmsReader(appContext),
+                    gmail = gmailReader,
+                    whatsApp = whatsApp,
+                )
+                val replySender = AndroidMessages.AndroidReplySender(
+                    sms = AndroidGateways.AndroidSmsLauncher(appContext),
+                    gmail = gmailReader,
+                    whatsApp = whatsApp,
+                )
 
                 // Session vocale : STT Android + TTS Android (libérés par le VM).
                 val speechEngine = AndroidSpeechEngine(appContext) { permission ->
@@ -104,12 +139,23 @@ class MainActivity : ComponentActivity() {
                     engines = engines,
                     executor = executor,
                     screen = screen,
+                    // Partie 4 : lecture des messages puis envoi après validation.
+                    messageReader = messageReader,
+                    replySender = replySender,
+                    // Compte Gmail (OAuth) : réglable dans les réglages de Nexus.
+                    gmailAccount = gmailAccount,
                     tts = tts,
                     speechEngine = speechEngine,
                     bargeIn = bargeIn,
                     // Pastille de connexion de l'écran vocal : réseau réel + clé IA.
                     networkSource = ConnectionMonitor(appContext),
                     aiConfigured = { engines.hasAnyConfigured() },
+                    // Partie 6 : exécution des nouvelles commandes Android.
+                    quick = com.nexus.assistant.android.NexusQuickAndroid(appContext),
+                    // Partie 7 : enrôlement de la voix pour le filtre vocal.
+                    voiceSampler = com.nexus.assistant.voice.AndroidVoiceSampler(appContext) { permission ->
+                        ContextCompat.checkSelfPermission(appContext, permission)
+                    },
                 ) as T
             }
         }
@@ -139,6 +185,13 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        // Le callback de notification ne doit pas survivre à l'écran : sinon
+        // « Terminer » piloterait un ViewModel mort.
+        com.nexus.assistant.voice.VoiceCallService.onStopRequested = null
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Jalons de démarrage : si l'application s'arrête sans exception Java,
@@ -153,6 +206,13 @@ class MainActivity : ComponentActivity() {
                     .edit().putBoolean(KEY_NOTIF_ASKED, true).apply()
                 askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+
+        // Erreur interne pendant un tour (voix ou texte) : la cause exacte est
+        // écrite dans Download/nexus-crash.txt, et l'application reste ouverte.
+        // C'est le filet qui remplace le plantage brutal à la première phrase.
+        viewModel.onInternalError = { error ->
+            runCatching { CrashLog.write(this, error) }
         }
 
         // Minuteur terminé → notification.
@@ -224,6 +284,22 @@ class MainActivity : ComponentActivity() {
             if (active) NexusAssistantService.start(this) else NexusAssistantService.stop(this)
         }
 
+        // Mode appel continu → premier plan « microphone » + notification
+        // « Nexus écoute en continu » (avec l'action Terminer). Le service suit
+        // exactement la conversation : ouvert avec elle, fermé avec elle.
+        viewModel.onCallService = { active ->
+            if (active) {
+                com.nexus.assistant.voice.VoiceCallService.start(this)
+            } else {
+                com.nexus.assistant.voice.VoiceCallService.stop(this)
+            }
+        }
+        // « Terminer » depuis la notification arrête vraiment la conversation
+        // (et donc libère le micro), au lieu de laisser un premier plan orphelin.
+        com.nexus.assistant.voice.VoiceCallService.onStopRequested = {
+            viewModel.stopAll()
+        }
+
         // Activation vocale → service d'écoute du mot-clé « Nexus ».
         viewModel.onWakeWordService = { active ->
             if (active) {
@@ -261,8 +337,24 @@ class MainActivity : ComponentActivity() {
             NexusAssistantService.start(this)
         }
 
+        // Commande différée : l'alarme a rouvert l'application avec la phrase.
+        // Elle repasse par le chemin normal, donc avec les mêmes garanties.
+        intent?.getStringExtra(EXTRA_DEFERRED_COMMAND)?.let { command ->
+            viewModel.send(command)
+            intent.removeExtra(EXTRA_DEFERRED_COMMAND)
+        }
+
         // Démarrage réussi : le journal part en arrière-plan, sans retarder
         // l'affichage. En cas de plantage, il serait écrit autrement ([CrashLog.write]).
         com.nexus.assistant.CrashLog.flush(this)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_DEFERRED_COMMAND)?.let { command ->
+            viewModel.send(command)
+            intent.removeExtra(EXTRA_DEFERRED_COMMAND)
+        }
     }
 }

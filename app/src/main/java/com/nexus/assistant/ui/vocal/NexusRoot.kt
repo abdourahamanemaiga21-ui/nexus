@@ -20,25 +20,29 @@ import com.nexus.assistant.ui.modern.NexusDesign
 import com.nexus.assistant.ui.modern.NexusScreen
 import com.nexus.assistant.ui.modern.NexusViewModel
 import com.nexus.assistant.ui.modern.Onboarding
-import com.nexus.assistant.ui.modern.Panel
 import com.nexus.assistant.ui.modern.copy
 import com.nexus.assistant.ui.orb.OrbStylePicker
 
 /**
- * Racine de l'application : héberge les cinq onglets et la barre de navigation
- * flottante, et rend les panneaux par-dessus via [NexusOverlayHost].
+ * Racine de l'application : héberge les trois onglets (Accueil, Chat,
+ * Paramètres) et la barre de navigation flottante, et rend les panneaux
+ * restants (mémoire, commandes) par-dessus via [NexusOverlayHost].
  *
- * Onglet par défaut : « Voix » (l'écran vocal est devenu l'écran principal).
- * « Accueil » et « Voix » affichent pour l'instant le même écran — ils
- * divergeront lors d'une phase ultérieure.
+ * Accueil est l'écran vocal complet : l'ancien onglet « Voix » y a été
+ * fusionné (même orbe, mêmes contrôles, même mode appel continu).
  */
 @Composable
 fun NexusRoot(viewModel: NexusViewModel) {
     val ui by viewModel.ui.collectAsState()
     val strings = copy(ui.settings.locale)
 
-    var tabName by rememberSaveable { mutableStateOf(RootTab.VOICE.name) }
-    val tab = RootTab.entries.firstOrNull { it.name == tabName } ?: RootTab.VOICE
+    var tabName by rememberSaveable { mutableStateOf(RootTab.HOME.name) }
+
+    // Les trois onglets sont toujours présents. L'ancienne réduction
+    // automatique en conduite (bandeau « interface simplifiée », Paramètres
+    // masqués) a été retirée : elle se déclenchait sur une estimation de
+    // capteurs, sans que l'utilisateur puisse la comprendre ni la refuser.
+    val tab = RootTab.entries.firstOrNull { it.name == tabName } ?: RootTab.HOME
 
     Box(
         modifier = Modifier
@@ -60,17 +64,19 @@ fun NexusRoot(viewModel: NexusViewModel) {
                         .padding(bottom = NexusNavSpace),
                 ) {
                     when (tab) {
-                        RootTab.HOME, RootTab.VOICE -> VocalScreen(
+                        // L'accueil est l'écran vocal : orbe, micro, mode appel
+                        // continu et caméra. Rien de l'ancien onglet « Voix »
+                        // n'est perdu, il n'y avait que cet écran.
+                        RootTab.HOME -> VocalScreen(
                             viewModel = viewModel,
-                            onOpenSettings = { viewModel.setPanel(Panel.SETTINGS) },
                             onOpenOrbPicker = { viewModel.setOrbPicker(true) },
                         )
 
                         RootTab.CHAT -> NexusScreen(viewModel, hostPanels = false)
 
-                        RootTab.VISION -> VisionTab(viewModel)
-
-                        RootTab.WEB -> WebTab(viewModel)
+                        // Paramètres est un vrai onglet : le même écran que
+                        // l'ancien panneau, sans bouton de fermeture.
+                        RootTab.SETTINGS -> SettingsScreen(viewModel)
                     }
                 }
 
@@ -124,6 +130,8 @@ fun NexusRoot(viewModel: NexusViewModel) {
                 onTheme = { viewModel.setOrbTheme(it) },
                 onToggleDynamic = { viewModel.setOrbDynamic(!ui.settings.orbDynamic) },
                 onClose = { viewModel.setOrbPicker(false) },
+                logo = ui.settings.orbLogo,
+                onToggleLogo = { viewModel.setOrbLogo(!ui.settings.orbLogo) },
             )
         }
     }

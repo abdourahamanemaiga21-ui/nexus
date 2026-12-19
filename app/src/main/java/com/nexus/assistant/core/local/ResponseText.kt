@@ -57,7 +57,17 @@ object ResponseText {
      */
     fun clean(raw: String): String {
         if (raw.isBlank()) return ""
-        var text = raw
+        // Filtre de sécurité anti-LaTeX : tout LaTeX résiduel devient de
+        // l'Unicode lisible AVANT l'affichage (jamais de barre oblique inverse
+        // ni d'accolade dans une réponse). Le rendu mathématique de l'UI
+        // (MathParser) fonctionne aussi bien sur les symboles Unicode obtenus.
+        // Ne JAMAIS faire échouer l'affichage d'une réponse à cause de la
+        // conversion mathématique : si elle lève (moteur regex différent selon
+        // l'appareil), le texte brut reste affichable au lieu de propager un
+        // NoClassDefFoundError qui bloque toute nouvelle réponse.
+        var text = runCatching {
+            com.nexus.assistant.core.math.LatexToUnicode.toUnicode(raw)
+        }.getOrDefault(raw)
 
         internalMarkers.forEach { text = it.replace(text, " ") }
         text = codeFence.replace(text, "")

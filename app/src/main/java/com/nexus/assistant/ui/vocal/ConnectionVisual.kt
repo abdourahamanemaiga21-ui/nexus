@@ -50,6 +50,9 @@ fun aiIssueOf(error: AIError?): AiIssue = when (error) {
     AIError.QUOTA -> AiIssue.QUOTA
     AIError.MODEL_UNAVAILABLE, AIError.VISION_UNSUPPORTED -> AiIssue.MODEL
     AIError.NO_NETWORK -> AiIssue.NETWORK
+    // Service injoignable alors que le téléphone est en ligne : c'est bien un
+    // problème de joignabilité, jamais une coupure d'Internet.
+    AIError.CONNECTION_FAILED -> AiIssue.NETWORK
     AIError.TIMEOUT -> AiIssue.TIMEOUT
     AIError.HTTP -> AiIssue.SERVER
     AIError.EMPTY_RESPONSE, AIError.INVALID_RESPONSE -> AiIssue.EMPTY
@@ -106,23 +109,25 @@ fun connectionLabel(
     network == ConnectionStatus.OFFLINE -> if (french) "Hors ligne" else "Offline"
     network == ConnectionStatus.CONNECTING -> if (french) "Connexion en cours" else "Connecting"
 
-    // 2. La connexion existe : on nomme la panne IA réelle, sans l'imputer
-    //    à Internet. Un problème de configuration d'abord (il se corrige).
-    issue == AiIssue.NO_KEY -> if (french) "Clé IA requise — messages gardés" else "API key needed — messages kept"
-    issue == AiIssue.INVALID_KEY -> if (french) "Clé IA invalide — messages gardés" else "Invalid API key — messages kept"
-    issue == AiIssue.QUOTA -> if (french) "Quota IA dépassé — messages gardés" else "AI quota exceeded — messages kept"
+    // 2. La connexion existe : le libellé reste COURT (une pastille, pas un
+    //    paragraphe) et ne réclame rien au repos. Sans clé, Nexus n'est pas
+    //    « en panne » : il travaille en local, et le libellé le dit
+    //    simplement — aucune relance de « clé » à chaque écran.
+    issue == AiIssue.NO_KEY -> if (french) "Mode local" else "Local mode"
+    issue == AiIssue.INVALID_KEY -> if (french) "Clé invalide" else "Invalid key"
+    issue == AiIssue.QUOTA -> if (french) "Quota atteint" else "Quota reached"
     issue == AiIssue.MODEL ->
-        if (french) "Modèle IA indisponible — messages gardés" else "AI model unavailable — messages kept"
+        if (french) "Modèle indisponible" else "Model unavailable"
 
     // 3. Panne du service IA (réseau du fournisseur, 5xx, délai) : « IA
     //    indisponible », jamais « hors ligne ». Le niveau OFFLINE est inclus
     //    ici car réseau déjà validé plus haut : il ne peut signifier que
     //    « l'IA échoue alors que la connexion, elle, fonctionne ».
     aiHealth == AiHealth.FAILING || level == ConnectionLevel.OFFLINE ->
-        if (french) "IA indisponible — messages gardés" else "AI unavailable — messages kept"
+        if (french) "IA indisponible" else "AI unavailable"
 
     level == ConnectionLevel.RECONNECTING && aiHealth == AiHealth.DEGRADED ->
-        if (french) "IA instable (repli) — réessais possibles" else "AI unstable (fallback) — retries possible"
+        if (french) "IA instable" else "AI unstable"
     level == ConnectionLevel.RECONNECTING -> if (french) "Reconnexion" else "Reconnecting"
     else -> if (french) "Connecté" else "Connected"
 }

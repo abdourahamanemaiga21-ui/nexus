@@ -116,6 +116,56 @@ class NexusAccessibilityService : AccessibilityService() {
         return search(root)
     }
 
+    /**
+     * Écrit [text] dans le champ de saisie visible (WhatsApp, Messages…).
+     * Utilisé uniquement après validation de l'utilisateur : c'est l'écriture
+     * qui précède un envoi, jamais un envoi en soi.
+     */
+    fun typeText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+
+        fun search(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null) return null
+            if (node.isEditable) return node
+            for (i in 0 until node.childCount) {
+                search(node.getChild(i))?.let { return it }
+            }
+            return null
+        }
+
+        val field = search(root) ?: return false
+        val args = android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    /** Nom du paquet de l'application au premier plan, ou null. */
+    fun foregroundPackage(): String? =
+        rootInActiveWindow?.packageName?.toString()
+
+    /**
+     * Liste les éléments cliquables visibles (texte + description) : sert à
+     * retrouver une conversation précise dans une liste (WhatsApp).
+     */
+    fun clickableLabels(max: Int = 60): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val out = LinkedHashSet<String>()
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 14 || out.size >= max) return
+            if (node.isClickable) {
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                (text.ifBlank { desc }).takeIf { it.isNotEmpty() }?.let { out += it }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+
+        walk(root, 0)
+        return out.toList()
+    }
+
     /** Pont statique vers l'instance active (le service est unique). */
     object Bridge {
         @Volatile

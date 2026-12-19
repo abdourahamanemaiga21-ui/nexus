@@ -14,10 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,13 +28,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.assistant.ui.modern.NexusDesign
 
-/** Les cinq entrées de la barre de navigation flottante. */
+/**
+ * Les trois entrées de la barre de navigation flottante.
+ *
+ * « Voix » a été fusionné dans « Accueil » : l'accueil EST l'écran vocal (orbe,
+ * micro, appel continu). « Vision » et « Web » ont été retirés : ce n'étaient
+ * que des raccourcis vers des commandes déjà disponibles depuis le Chat et
+ * l'écran vocal. Les réglages remplacent ces onglets.
+ */
 enum class RootTab(val labelFr: String, val labelEn: String) {
     HOME("Accueil", "Home"),
     CHAT("Chat", "Chat"),
-    VOICE("Voix", "Voice"),
-    VISION("Vision", "Screen"),
-    WEB("Web", "Web");
+    SETTINGS("Paramètres", "Settings");
 
     fun label(french: Boolean): String = if (french) labelFr else labelEn
 }
@@ -45,9 +48,7 @@ private val RootTab.icon: ImageVector
     get() = when (this) {
         RootTab.HOME -> Icons.Filled.Home
         RootTab.CHAT -> Icons.Filled.Forum
-        RootTab.VOICE -> Icons.Filled.GraphicEq
-        RootTab.VISION -> Icons.Filled.Visibility
-        RootTab.WEB -> Icons.Filled.Language
+        RootTab.SETTINGS -> Icons.Filled.Settings
     }
 
 /**
@@ -58,8 +59,8 @@ private val RootTab.icon: ImageVector
 val NexusNavSpace: Dp = 90.dp
 
 /**
- * Barre de navigation arrondie et flottante : cinq entrées, l'entrée active
- * reçoit un fond saumon translucide.
+ * Barre de navigation arrondie et flottante : trois entrées, l'entrée active
+ * reçoit un fond saumon translucide (violet néon sur fond noir profond).
  */
 @Composable
 fun NexusBottomNav(

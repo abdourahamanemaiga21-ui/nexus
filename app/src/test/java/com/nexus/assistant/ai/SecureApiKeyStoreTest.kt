@@ -4,7 +4,9 @@ import java.io.ByteArrayInputStream
 import java.util.Properties
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -16,6 +18,108 @@ import kotlin.test.assertTrue
  * Aucune clé réelle n'apparaît dans ce fichier.
  */
 class SecureApiKeyStoreTest {
+
+    // --- Enregistrement d'une clé : aller-retour réel ---------------------
+
+    /** Chiffrement factice : préfixe les valeurs, comme un vrai chiffré. */
+    private class FakeCipher(
+        private val sealer: (String) -> String = { "scelle:$it" },
+        private val opener: (String) -> String = { it.removePrefix("scelle:") },
+    ) : KeyCipher {
+        override fun encrypt(plain: String) = sealer(plain)
+        override fun decrypt(sealed: String) = opener(sealed)
+    }
+
+    /** Stockage en mémoire + journal capturé (aucune trace disque). */
+    private class Harness(
+        cipher: KeyCipher = FakeCipher(),
+        private val acceptWrites: Boolean = true,
+    ) {
+        val stored = mutableMapOf<String, String>()
+        val journal = mutableListOf<String>()
+        val store = SecureApiKeyStore(
+            readEncrypted = { stored[it] },
+            writeEncrypted = { id, value ->
+                if (acceptWrites) {
+                    stored[id] = value
+                    true
+                } else {
+                    false
+                }
+            },
+            removeEncrypted = { stored.remove(it) },
+            cipher = cipher,
+            log = { journal += it },
+        )
+    }
+
+    @Test
+    fun `une cle enregistree se relit a l identique`() {
+        val h = Harness()
+
+        h.store.saveApiKey("gemini", "cle-gemini-123")
+
+        assertEquals("cle-gemini-123", h.store.getApiKey("gemini"))
+        assertTrue(h.store.hasApiKey("gemini"))
+        // Le journal ne contient jamais la clé elle-même.
+        assertTrue(h.journal.isNotEmpty())
+        assertFalse(h.journal.any { it.contains("cle-gemini-123") })
+    }
+
+    @Test
+    fun `une cle illisible a la relecture est refusee, pas annoncee enregistree`() {
+        // Cas réel : le Keystore rend une clé différente à chaque appel, donc
+        // le déchiffrement immédiat échoue. L'enregistrement doit échouer.
+        val h = Harness(cipher = FakeCipher(opener = { error("clé Keystore différente") }))
+
+        val failure = assertFailsWith<IllegalStateException> {
+            h.store.saveApiKey("groq", "cle-groq-123")
+        }
+        assertTrue(failure.message!!.contains("relecture impossible"))
+        // La cause exacte est journalisée, sans la clé.
+        assertTrue(h.journal.any { it.contains("relecture impossible") })
+        assertFalse(h.journal.any { it.contains("cle-groq-123") })
+    }
+
+    @Test
+    fun `un chiffrement impossible est signale clairement`() {
+        val h = Harness(cipher = FakeCipher(sealer = { error("Keystore indisponible") }))
+
+        val failure = assertFailsWith<IllegalStateException> {
+            h.store.saveApiKey("xai", "cle-xai")
+        }
+        assertTrue(failure.message!!.contains("chiffrement impossible"))
+        assertTrue(h.journal.any { it.contains("Keystore indisponible") })
+    }
+
+    @Test
+    fun `une ecriture refusee n enregistre rien`() {
+        val h = Harness(acceptWrites = false)
+
+        assertFailsWith<IllegalStateException> { h.store.saveApiKey("openai", "cle-openai") }
+        assertTrue(h.stored.isEmpty())
+    }
+
+    @Test
+    fun `une cle dechiffree de travers n est jamais retournee`() {
+        val h = Harness(cipher = FakeCipher(opener = { error("mauvaise clé") }))
+        h.stored["mistral"] = "scelle:cle-mistral"
+
+        assertNull(h.store.getApiKey("mistral"))
+        assertFalse(h.store.hasApiKey("mistral"))
+    }
+
+    @Test
+    fun `effacer une cle la supprime vraiment`() {
+        val h = Harness()
+        h.store.saveApiKey("deepseek", "cle-deepseek")
+        assertTrue(h.store.hasApiKey("deepseek"))
+
+        h.store.clearApiKey("deepseek")
+
+        assertFalse(h.store.hasApiKey("deepseek"))
+        assertNull(h.store.getApiKey("deepseek"))
+    }
 
     /** Charge un fichier de secrets factice (mêmes règles que Properties). */
     private fun props(vararg lines: String): Properties =

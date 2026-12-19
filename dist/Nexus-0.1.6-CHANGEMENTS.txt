@@ -1,0 +1,425 @@
+NEXUS 0.1.6 - FICHIERS DU LOT (revue ciblée)
+==============================================================================
+Chantier unique de la 0.1.6 : le détecteur d'arnaque voyait-il vraiment une IP ?
+==============================================================================
+
+CE QUI ÉTAIT CASSÉ
+------------------------------------------------------------------------------
+La règle « adresse IP au lieu d'un domaine » était inerte. Le motif
+  https?://\d+.\d+.\d+.\d+   était comparé avec ipRe.matches(link).
+Or matches() exige que TOUTE la chaîne soit l'IP : « http://192.168.10.7/verifier »
+ne pouvait jamais correspondre. Seule une URL réduite à l'IP nue passait.
+Le signal le plus important du détecteur (un lien qui n'est pas un domaine) ne
+remontait donc jamais dans un vrai message d'arnaque.
+
+CE QUI A CHANGÉ
+------------------------------------------------------------------------------
+L'hôte est maintenant extrait puis normalisé (sans schéma, sans identifiants,
+sans port, sans chemin) et comparé au quadruplet d'octets. Le même hôte normalisé
+sert aux règles raccourcisseur / tirets / extension trompeuse, ce qui évite
+trois découpages divergents.
+
+  val host = link.substringAfter("://").substringBefore('/')
+      .substringAfter('@').substringBefore(':').lowercase()
+  if (ipRe.matches(host)) ...
+
+PREUVE
+------------------------------------------------------------------------------
+Nouveau NexusGuardsTest : 10 tests. Les 2 tests IP échouaient AVANT le
+correctif (10 tests completed, 2 failed) et passent après. Couverture : IP nue,
+IP + port + chemin, domaine à tirets, .zip, sous-domaine de raccourcisseur,
+seuil de risque élevé sans doublon, texte neutre, rapport anglais,
+historique vide et rempli.
+
+ÉTAT GLOBAL APRÈS LA DERNIÈRE ÉDITION
+------------------------------------------------------------------------------
+./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest --offline
+  code de sortie 0
+  722 tests, 76 classes, 0 échec, 0 erreur, 0 ignoré (comptés dans les XML JUnit)
+APK : zip intact, 176 entrées, signature debug validée par apksigner
+  versionName 0.1.6, versionCode 7
+  sha256 c5d58711af293b43e91d9959675b7f2254772dcc561a57e2c19859f434633bc2
+
+NON VÉRIFIÉ
+------------------------------------------------------------------------------
+Aucun appareil adb sur l'hôte de build : le test instrumenté de navigation
+compile (assembleDebugAndroidTest OK) mais ne s'exécute pas. Les parcours
+visuels (chat, voix, « agent revue : ») restent à dérouler à la main.
+==============================================================================
+
+==============================================================================
+FICHIER: app/build.gradle.kts
+(77 lignes)
+==============================================================================
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+android {
+    namespace = "com.nexus.assistant"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.nexus.assistant"
+        minSdk = 26
+        targetSdk = 35
+        // Incrémenté à chaque correctif livré : un APK de même version que
+        // celle déjà installée est refusé par l'installateur MIUI (« app not
+        // installed » alors que l'APK est valide).
+        versionCode = 7
+        versionName = "0.1.6"
+        // Tests instrumentés : navigation et rendu Compose sur un appareil.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
+    implementation("androidx.activity:activity-compose:1.9.1")
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    // Icônes étendues : ondes, caméra, vision, web (écran vocal + navigation).
+    implementation("androidx.compose.material:material-icons-extended")
+
+    // Sérialisation JSON de la couche IA (léger, pas de client HTTP lourd).
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // Lecture locale des QR codes et codes-barres : Java pur, hors ligne,
+    // aucun service Google (le décodage ne quitte jamais le téléphone).
+    implementation("com.google.zxing:core:3.5.3")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlin:kotlin-test:2.0.21")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+
+    // Tests instrumentés (appareil réel ou émulateur) : ui-test-junit4 pour
+    // Compose, runner AndroidX pour lancer l'APK de test.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+
+==============================================================================
+FICHIER: app/src/main/java/com/nexus/assistant/core/tools/NexusGuards.kt
+(161 lignes)
+==============================================================================
+package com.nexus.assistant.core.tools
+
+/**
+ * Partie 6 — garde-fous et rapports locaux, testables en JVM.
+ *
+ * Rien n'est deviné : chaque signal est observable (raccourcisseur, adresse
+ * IP, urgence, demande de code…). Le verdict reste prudent : Nexus signale un
+ * risque, il ne condamne pas un site à partir d'un seul indice.
+ */
+object ScamDetector {
+
+    /** Niveau de risque lisible par l'UI et la voix. */
+    enum class Risk { LOW, MEDIUM, HIGH }
+
+    data class Verdict(
+        val risk: Risk,
+        val reasons: List<String>,
+        val links: List<String>,
+    ) {
+        val suspicious: Boolean get() = risk != Risk.LOW
+    }
+
+    private val urlRe = Regex("""(?:https?://|www\.)[^\s<>"]+""", RegexOption.IGNORE_CASE)
+
+    /** Quadruplet d'octets, comparé à l'hôte seul (sans schéma, port ni chemin). */
+    private val ipRe = Regex("""\d{1,3}(?:\.\d{1,3}){3}""")
+    private val shorteners = listOf(
+        "bit.ly", "tinyurl.com", "goo.gl", "t.co", "ow.ly", "is.gd", "buff.ly",
+        "cutt.ly", "rb.gy", "shorturl.at", "bit.do", "rebrand.ly",
+    )
+    private val redFlags = listOf(
+        "mot de passe" to "demande un mot de passe",
+        "password" to "asks for a password",
+        "code de vérification" to "demande un code de vérification",
+        "verification code" to "asks for a verification code",
+        "carte bancaire" to "demande des informations bancaires",
+        "credit card" to "asks for card details",
+        "bitcoin" to "paiement en cryptomonnaie",
+        "crypto" to "crypto payment",
+        "urgent" to "pression d'urgence",
+        "immédiatement" to "pression d'urgence",
+        "immediately" to "urgency pressure",
+        "suspendu" to "compte prétendument suspendu",
+        "suspended" to "account allegedly suspended",
+        "gagné" to "promesse de gain",
+        "gagnez" to "promesse de gain",
+        "you won" to "prize promise",
+        "cliquez ici" to "invitation à cliquer",
+        "click here" to "click invitation",
+        "colis" to "faux avis de livraison",
+        "package delivery" to "fake delivery notice",
+    )
+
+    /** Analyse [text] et rend un verdict explicable. */
+    fun analyze(text: String, french: Boolean = true): Verdict {
+        val lower = text.lowercase()
+        val links = urlRe.findAll(text).map { it.value }.toList()
+        val reasons = mutableListOf<String>()
+
+        links.forEach { link ->
+            // Hôte seul : sans schéma, sans identifiants, sans port ni chemin.
+            val host = link.substringAfter("://")
+                .substringBefore('/')
+                .substringAfter('@')
+                .substringBefore(':')
+                .lowercase()
+            if (shorteners.any { host == it || host.endsWith(".$it") }) {
+                reasons += if (french) "lien raccourci ($host)" else "shortened link ($host)"
+            }
+            if (ipRe.matches(host)) {
+                reasons += if (french) "adresse IP au lieu d'un nom de domaine" else "IP address instead of a domain"
+            }
+            if (host.count { it == '-' } >= 3) {
+                reasons += if (french) "domaine à tirets multiples ($host)" else "hyphen-heavy domain ($host)"
+            }
+            if (host.endsWith(".zip") || host.endsWith(".mov")) {
+                reasons += if (french) "extension trompeuse ($host)" else "deceptive extension ($host)"
+            }
+        }
+        redFlags.forEach { (needle, reason) ->
+            if (lower.contains(needle)) reasons += reason
+        }
+
+        val risk = when {
+            reasons.size >= 3 -> Risk.HIGH
+            reasons.isNotEmpty() -> Risk.MEDIUM
+            else -> Risk.LOW
+        }
+        return Verdict(risk, reasons.distinct(), links)
+    }
+
+    /** Phrase affichée/parlée. Les limites sont dites : ce n'est pas un antivirus. */
+    fun report(verdict: Verdict, french: Boolean): String {
+        val head = when (verdict.risk) {
+            Risk.HIGH -> if (french) "Risque élevé d'arnaque." else "High scam risk."
+            Risk.MEDIUM -> if (french) "Signaux suspects." else "Suspicious signals."
+            Risk.LOW -> if (french) "Aucun signal évident." else "No obvious signal."
+        }
+        val body = if (verdict.reasons.isEmpty()) "" else " " + verdict.reasons.joinToString(" ; ")
+        val tail = if (french) {
+            " Je ne remplace pas un antivirus : n'ouvre pas le lien si tu as un doute."
+        } else {
+            " I'm not an antivirus: don't open the link if in doubt."
+        }
+        return head + body + tail
+    }
+}
+
+/** Ligne d'un rapport d'espace (fichier, dossier ou application). */
+data class SpaceItem(val label: String, val bytes: Long)
+
+/**
+ * Rapport d'espace : trie les plus gros consommateurs et explique quoi faire.
+ * Le calcul vient d'Android ; la mise en forme et le tri sont purs.
+ */
+object SpaceReport {
+
+    fun sorted(items: List<SpaceItem>, limit: Int = 10): List<SpaceItem> =
+        items.sortedByDescending { it.bytes }.take(limit)
+
+    fun format(items: List<SpaceItem>, freeBytes: Long?, french: Boolean): String {
+        if (items.isEmpty()) {
+            return if (french) "Je n'ai trouvé aucun élément volumineux accessible."
+            else "I found no large accessible items."
+        }
+        val header = if (french) "Les plus gros éléments accessibles :" else "Largest accessible items:"
+        val lines = sorted(items).joinToString("\n") { "• ${it.label} — ${DeviceControl.bytes(it.bytes, french)}" }
+        val free = freeBytes?.let {
+            if (french) "\nEspace libre : ${DeviceControl.bytes(it, true)}."
+            else "\nFree space: ${DeviceControl.bytes(it, false)}."
+        }.orEmpty()
+        val hint = if (french) {
+            "\nTu peux supprimer les fichiers listés depuis leur application ; Nexus ne supprime rien sans ton accord."
+        } else {
+            "\nYou can delete the listed files from their app; Nexus deletes nothing without your approval."
+        }
+        return "$header\n$lines$free$hint"
+    }
+}
+
+/** Mise en forme de l'historique des commandes (pur). */
+object HistoryReport {
+
+    fun format(
+        records: List<com.nexus.assistant.core.local.CommandRecord>,
+        french: Boolean,
+        limit: Int = 10,
+    ): String {
+        if (records.isEmpty()) {
+            return if (french) "Aucune commande enregistrée pour l'instant." else "No command recorded yet."
+        }
+        val head = if (french) "Dernières commandes :" else "Recent commands:"
+        val formatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        val lines = records.take(limit).joinToString("\n") { record ->
+            val time = formatter.format(java.util.Date(record.atMillis))
+            val outcome = record.outcome.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+            "• $time · ${record.text}$outcome"
+        }
+        return "$head\n$lines"
+    }
+}
+
+
+==============================================================================
+FICHIER: app/src/test/java/com/nexus/assistant/core/tools/NexusGuardsTest.kt
+(98 lignes)
+==============================================================================
+package com.nexus.assistant.core.tools
+
+import com.nexus.assistant.core.local.CommandRecord
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Chaque signal du détecteur doit être réellement observable : une règle qui ne
+ * se déclenche jamais donnerait une fausse impression de protection.
+ */
+class NexusGuardsTest {
+
+    @Test
+    fun `une adresse ip brute est signalee meme suivie d un chemin`() {
+        val verdict = ScamDetector.analyze("Va sur http://192.168.10.7/verifier pour confirmer")
+
+        assertTrue(
+            "l'adresse IP doit être signalée : ${verdict.reasons}",
+            verdict.reasons.any { it.contains("IP") },
+        )
+    }
+
+    @Test
+    fun `une adresse ip avec port est signalee`() {
+        val verdict = ScamDetector.analyze("http://10.0.0.12:8080/paiement")
+
+        assertTrue(verdict.reasons.any { it.contains("IP") })
+    }
+
+    @Test
+    fun `un domaine a tirets multiples est signale`() {
+        val verdict = ScamDetector.analyze("https://secure-login-bank-verify.com/")
+
+        assertTrue(verdict.reasons.any { it.contains("tirets") })
+    }
+
+    @Test
+    fun `une extension trompeuse est signalee`() {
+        val verdict = ScamDetector.analyze("https://facture.zip/telecharger")
+
+        assertTrue(verdict.reasons.any { it.contains("trompeuse") })
+    }
+
+    @Test
+    fun `un raccourcisseur en sous domaine est signale`() {
+        val verdict = ScamDetector.analyze("https://go.bit.ly/xyz")
+
+        assertTrue(verdict.reasons.any { it.contains("raccourci") })
+    }
+
+    @Test
+    fun `trois signaux suffisent pour un risque eleve sans doublon`() {
+        val verdict = ScamDetector.analyze(
+            "URGENT : votre compte est suspendu, cliquez ici https://bit.ly/abc",
+        )
+
+        assertEquals(ScamDetector.Risk.HIGH, verdict.risk)
+        assertEquals(verdict.reasons.size, verdict.reasons.distinct().size)
+        assertTrue(verdict.suspicious)
+    }
+
+    @Test
+    fun `un message ordinaire ne declenche rien`() {
+        val verdict = ScamDetector.analyze("Réunion demain à 9 h dans la salle 2.")
+
+        assertEquals(ScamDetector.Risk.LOW, verdict.risk)
+        assertTrue(verdict.reasons.isEmpty())
+        assertFalse(verdict.suspicious)
+    }
+
+    @Test
+    fun `le rapport anglais reste prudent`() {
+        val verdict = ScamDetector.analyze("click here https://bit.ly/abc", french = false)
+        val report = ScamDetector.report(verdict, french = false)
+
+        assertTrue(report.contains("not an antivirus"))
+        assertTrue(report.contains("shortened link"))
+    }
+
+    @Test
+    fun `l historique vide est dit clairement`() {
+        assertTrue(HistoryReport.format(emptyList(), french = true).contains("Aucune commande"))
+        assertTrue(HistoryReport.format(emptyList(), french = false).contains("No command"))
+    }
+
+    @Test
+    fun `l historique garde le texte et le resultat`() {
+        val text = HistoryReport.format(
+            listOf(CommandRecord("ouvre WhatsApp", 0L, "réussite")),
+            french = true,
+        )
+
+        assertTrue(text.contains("ouvre WhatsApp"))
+        assertTrue(text.contains("réussite"))
+    }
+}
+
+==============================================================================
+LIVRABLES
+==============================================================================
+Tous les fichiers sont aussi copiés dans /sdcard/Download/ (partage facile).
+
+dist/Nexus-0.1.6-debug.apk
+  16887949 octets
+  sha256 c5d58711af293b43e91d9959675b7f2254772dcc561a57e2c19859f434633bc2
+dist/Nexus-0.1.6-source.zip
+  894698 octets
+  sha256 412665194c4833158837f041e9d2824f60b30a23a3514dbaa7263270635035b9
+dist/Nexus-0.1.6-TOUT-LE-CODE.txt
+  1860255 octets
+  sha256 11b812ee6e6a2fdc668f293c001e8f186f92e5bbba4325eb3115f3561fc6bb77
+dist/Nexus-0.1.6-CHANGEMENTS.txt
+  (ce fichier — son empreinte change dès qu'on le modifie)
+
+L'archive source se reconstruit sans le dépôt :
+  unzip Nexus-0.1.6-source.zip -d nexus && cd nexus
+  ./gradlew :app:assembleDebug        (SDK Android requis, cf. local.properties)
+Vérifié ici : l'archive extraite produit un APK aux 176 mêmes entrées que
+celui livré, et la même taille décompressée (56 333 569 octets).
+==============================================================================

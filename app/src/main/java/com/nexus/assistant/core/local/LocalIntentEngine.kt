@@ -29,6 +29,22 @@ object LocalIntentEngine {
     private val YT_RE = Regex("""(?:youtube|you tube)\s+(?:pour\s+|for\s+|de\s+|d['’])?(.+)$""", RegexOption.IGNORE_CASE)
     private val OPEN_RE = Regex("""^(?:ouvre|lance|d[ée]marre|open|launch|go to|va sur)\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val GREET_RE = Regex("""^(salut|bonjour|hello|hey|coucou|bonsoir|hi)\b""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Salutation en TÊTE de phrase, avec « nexus » et la ponctuation usuels.
+     * Elle est retirée avant l'analyse : « salut, ouvre WhatsApp » doit ouvrir
+     * WhatsApp, pas répondre « Nexus en ligne ».
+     */
+    private val GREET_PREFIX_RE = Regex(
+        """^\s*(?:salut|bonjour|bonsoir|coucou|hello|hey|hi|yo)(?:\s+nexus)?(?:\s*[,!.:;\-–—]\s*|\s+)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Petit-talk pur : une salutation seule, ou « ça va ? » / « comment vas-tu ? ». */
+    private val SMALL_TALK_RE = Regex(
+        """^(?:(?:ça|ca)\s+va|comment\s+(?:vas[- ]?tu|ça\s+va|va[- ]?tu|allez[- ]?vous)|how\s+are\s+you|how(?:'s| is)\s+it\s+going|what(?:'s| is)\s+up|quoi\s+de\s+neuf)[\s!?.]*$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val WHO_RE = Regex("""\b(qui es[- ]tu|t['’]es qui|who are you|pr[ée]sente[- ]toi|mode professeur|professor mode|mode prof|tutor(?:e)? mode)\b""", RegexOption.IGNORE_CASE)
     private val HELP_RE = Regex("""\b(aide[- ]moi|help|que peux[- ]tu|what can you do|tes (?:fonctions|commandes))\b""", RegexOption.IGNORE_CASE)
     private val HELP_EXACT_RE = Regex("""^(aide|help)\.?$""", RegexOption.IGNORE_CASE)
@@ -59,6 +75,40 @@ object LocalIntentEngine {
      */
     private val REMIND_GENERIC_RE = Regex(
         """(?:rappelle[- ]?moi|rappel[- ]?moi|remind me|r[ée]veille[- ]moi)\b[:,]?\s+(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Lecture des messages d'UNE application : « vérifie les messages WhatsApp
+     * d'aujourd'hui et propose des réponses », « lis mes SMS d'aujourd'hui »,
+     * « réponds à mes mails ». Le canal est déduit du texte, jamais deviné.
+     */
+    private val MESSAGES_RE = Regex(
+        """(?:v[ée]rifie|lis|regarde|r[ée]sume|fais\s+le\s+point\s+sur|check|read|summari[sz]e)\s+""" +
+            """(?:mes|les|le|aux|my|the)?\s*(?:nouveaux\s+)?""" +
+            """(?:messages?|sms|mails?|e-?mails?|whatsapp|gmail|bo[îi]te)\b""" +
+            """|(?:r[ée]ponds?|r[ée]ponds?\s+aux|reply\s+to)\s+(?:mes|aux|my)?\s*(?:messages?|sms|mails?|whatsapp|gmail)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Agenda : LECTURE du calendrier réel (« qu'est-ce que j'ai demain »,
+     * « mon agenda », « mes rendez-vous vendredi »). Reconnaît une question,
+     * jamais une création — les créations sont plus bas (eventTitleOf) et
+     * contiennent un verbe (« ajoute », « crée »).
+     */
+    private val AGENDA_RE = Regex(
+        """(?:\bqu['’]est[- ]ce que j['’]ai\b|\bqu['’]?ai[- ]je\b|\bj['’]ai quoi (?:de (?:pr[ée]vu|pr[ée]vue)|aujourd['’]hui|demain|ce soir|cette semaine|ce week[- ]end)\b|\bmon agenda\b|\bmon planning\b|\bmon programme(?:\s+(?:de|du|d['’]|pour)\s+(?:demain|aujourd['’]hui|ce soir|cette semaine|ce week[- ]end)|[?.!]*$)|\bmes rendez[- ]?vous\b|\bmes rdv\b|\bmes [ée]v[ée]nements\b|\bmes events\b|\bmes r[ée]unions\b|\bmon emploi du temps\b|\bma journ[ée]e (?:de |du )?(?:demain|aujourd['’]hui)\b|\bwhat(?:'s| is) on my (?:calendar|agenda|schedule)\b|\bmy (?:calendar|agenda|schedule|events)\b|\bwhat do i have (?:planned|on|today|tomorrow|this\s+(?:week|weekend|month))\b|\bwhat(?:'s| is) my (?:day|schedule) like\b|\banything (?:planned|on) (?:today|tomorrow|this week)\b|\bwhat have i got (?:on|planned)\b)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Verbe d'action en tête (« ajoute un rendez-vous… », « supprime mon
+     * rendez-vous ») : la phrase AGIT sur le calendrier, ce n'est pas une
+     * question d'agenda, même si elle contient « rendez-vous ».
+     */
+    private val EVENT_CREATION_HINT = Regex(
+        """^(?:ajoute|ajouter|cr[ée]e|cr[ée]er|planifie|planifier|programme|programmer|add|create|schedule|supprime|supprimer|annule|annuler|delete|cancel)\b""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -127,6 +177,27 @@ object LocalIntentEngine {
         """\b(que vois[- ]?tu|lis (?:l['’]écran|mon écran)|analyse (?:l['’]écran|mon écran)|what(?:'s| is) on (?:my )?screen|read (?:my )?screen)\b""",
         RegexOption.IGNORE_CASE,
     )
+    /**
+     * Verbes d'étape : deux d'entre eux dans la même phrase = mission guidée
+     * multi-étapes (« entre dans WhatsApp, clique sur Contact, écris-lui »).
+     */
+    private val STEP_VERB = Regex(
+        """\b(ouvre|ouvrir|lance|entre dans|va dans|vas dans|navigue|clique|appuie|touche|sélectionne|selectionne|choisis|écris|ecris|envoie|cherche|recherche|remonte|descends|défile|defile|reviens|retourne|valide|confirme)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Multi-fenêtrage : « écran partagé », « split screen ». */
+    private val SPLIT_HINT = Regex(
+        """\b(écran partagé|ecran partage|écran divisé|split[- ]?screen|multi[- ]?fenêtrage)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Fenêtres flottantes : « en fenêtre flottante », « en petit », « freeform ». */
+    private val FLOAT_HINT = Regex(
+        """\b(fenêtre flottante|fenetre flottante|en flottant|flottante|freeform|mini[- ]?fenêtre)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val TAP_RE = Regex(
         """^(?:clique|appuie|tapes?|touche|click|tap|press)(?:\s+(?:sur|on))?\s+(.+)$""",
         RegexOption.IGNORE_CASE,
@@ -344,11 +415,32 @@ object LocalIntentEngine {
 
     private fun weatherLocation(text: String): String =
         Regex(
-            """(?:à|a|in|de|pour|for)\s+([A-Za-zÀ-ÿ][\wÀ-ÿ'’\-]+(?:\s+[A-Za-zÀ-ÿ][\wÀ-ÿ'’\-]+)?)""",
+            // La préposition doit commencer un mot : sans cela, le « a » final
+            // de « la météo » était pris pour « à » et la ville devenait
+            // « météo » (« météo à Dakar » → Dakar).
+            """(?:^|\s)(?:à|a|in|de|pour|for)\s+([A-Za-zÀ-ÿ][\wÀ-ÿ'’\-]+(?:\s+[A-Za-zÀ-ÿ][\wÀ-ÿ'’\-]+)?)""",
             RegexOption.IGNORE_CASE,
         ).find(text)?.groupValues?.get(1)?.trim() ?: "Paris"
 
     private fun extractPhone(text: String): String? = PHONE_RE.find(text)?.groupValues?.get(1)?.trim()
+
+    /**
+     * Application visée par une demande de lecture de messages, ou null quand
+     * aucune n'est nommée (dans ce cas la demande suit le chemin habituel).
+     * Une seule application à la fois : c'est la règle de la demande.
+     */
+    private fun messagesChannelOf(text: String): com.nexus.assistant.core.messages.MessageChannel? {
+        val lower = text.lowercase()
+        return when {
+            Regex("""\b(whatsapp|whats\s?app|wathsapp|watsapp)\b""").containsMatchIn(lower) ->
+                com.nexus.assistant.core.messages.MessageChannel.WHATSAPP
+            Regex("""\bsms\b|messages?\s+textos?|textos?""").containsMatchIn(lower) ->
+                com.nexus.assistant.core.messages.MessageChannel.SMS
+            Regex("""\b(gmail|e-?mails?|mails?)\b|bo[îi]te\s+mail""").containsMatchIn(lower) ->
+                com.nexus.assistant.core.messages.MessageChannel.EMAIL
+            else -> null
+        }
+    }
 
     /**
      * Sépare destinataire et corps d'un SMS quand le destinataire est un nom :
@@ -385,6 +477,111 @@ object LocalIntentEngine {
             else -> null
         }
     }
+
+    // --- Contrôle réel du téléphone (volume, luminosité, batterie, stockage) ---
+
+    /** « paramètres » : la phrase reste une ouverture de réglages, pas un réglage. */
+    private val SETTINGS_WORD_RE = Regex("""param[èe]tre|r[ée]glages?\b|settings?\b""", RegexOption.IGNORE_CASE)
+    private val BRIGHTNESS_RE = Regex("""luminosit[ée]|brightness""", RegexOption.IGNORE_CASE)
+    private val VOLUME_RE = Regex(
+        """\bvolume|\bson\b|\bsonnerie\b|\bsons\b|\bsound\b|\baudio\b|\bring\b|\bringtone\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BATTERY_RE = Regex("""batterie|battery|autonomie""", RegexOption.IGNORE_CASE)
+    private val STORAGE_RE = Regex(
+        """stockage|storage|espace (?:de stockage|libre|disponible)|place (?:libre|disponible)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val UP_WORD_RE = Regex(
+        """\b(monte|augmente|augmenter|remonte|hausse|plus fort|up|increase|raise|louder)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val DOWN_WORD_RE = Regex(
+        """\b(baisse|baisser|diminue|diminuer|r[ée]duis|r[ée]duire|descends|moins fort|down|decrease|lower|quieter)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val MUTE_WORD_RE = Regex(
+        """\b(coupe|couper|sourdine|silencieux|silence|mute|muet)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val UNMUTE_WORD_RE = Regex(
+        """\b(remets|remet|r[ée]tablis|r[ée]tablir|unmute|d[ée]sourdine)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    // « à fond »/« max » = 100 %. « fort » en est volontairement absent :
+    // « le son est fort » est une remarque, pas une demande de monter à 100 %.
+    private val MAX_WORD_RE = Regex(
+        """\b(à fond|a fond|max|maximum|full)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PERCENT_RE = Regex("""(\d{1,3})\s*(?:%|pour ?cent|percent|pct)""", RegexOption.IGNORE_CASE)
+    private val AFTER_AT_RE = Regex("""(?:à|a|to|at|sur)\s+(\d{1,3})\b""", RegexOption.IGNORE_CASE)
+    private val CLICKS_RE = Regex("""(\d{1,2})\s*(?:crans?|steps?)""", RegexOption.IGNORE_CASE)
+    private val RING_STREAM_RE = Regex("""sonnerie|ring ?tone|ring\b|appels""", RegexOption.IGNORE_CASE)
+    private val ALARM_STREAM_RE = Regex("""alarmes?|alarms?|r[ée]veils?""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Commande de contrôle RÉELLE du téléphone, ou null.
+     *
+     * Ne devine jamais : « règle le son » sans valeur ni sens n'est pas une
+     * instruction exécutable et repart vers l'IA. Et « ouvre les paramètres
+     * son » reste une ouverture de réglages — un mot de réglages annule la
+     * commande, sinon on réglerait le volume au lieu d'ouvrir le panneau.
+     */
+    private fun deviceControlOf(text: String): LocalIntent? {
+        val lower = text.lowercase(java.util.Locale.FRENCH)
+        if (SETTINGS_WORD_RE.containsMatchIn(lower)) return null
+
+        // 1. Lecture seule : batterie, stockage.
+        if (BATTERY_RE.containsMatchIn(lower) && text.length < 56) return LocalIntent.BatteryStatus
+        if (STORAGE_RE.containsMatchIn(lower) && text.length < 64) return LocalIntent.StorageStatus
+
+        // 2. Luminosité de l'écran.
+        if (BRIGHTNESS_RE.containsMatchIn(lower) && text.length < 64) {
+            percentOf(text)?.let { return LocalIntent.SetBrightness(it) }
+            return when {
+                DOWN_WORD_RE.containsMatchIn(lower) -> LocalIntent.AdjustBrightness(VolumeStep.DOWN)
+                UP_WORD_RE.containsMatchIn(lower) -> LocalIntent.AdjustBrightness(VolumeStep.UP)
+                else -> null
+            }
+        }
+
+        // 3. Volume d'un flux précis.
+        if (VOLUME_RE.containsMatchIn(lower) && text.length < 72) {
+            val stream = when {
+                ALARM_STREAM_RE.containsMatchIn(lower) -> VolumeStream.ALARM
+                RING_STREAM_RE.containsMatchIn(lower) -> VolumeStream.RING
+                else -> VolumeStream.MEDIA
+            }
+            percentOf(text)?.let { return LocalIntent.SetVolume(stream, it) }
+            if (MUTE_WORD_RE.containsMatchIn(lower)) return LocalIntent.MuteVolume(stream, muted = true)
+            if (UNMUTE_WORD_RE.containsMatchIn(lower)) return LocalIntent.MuteVolume(stream, muted = false)
+            return when {
+                DOWN_WORD_RE.containsMatchIn(lower) ->
+                    LocalIntent.AdjustVolume(stream, VolumeStep.DOWN, clicks = clicksOf(lower))
+                UP_WORD_RE.containsMatchIn(lower) ->
+                    LocalIntent.AdjustVolume(stream, VolumeStep.UP, clicks = clicksOf(lower))
+                else -> null
+            }
+        }
+        return null
+    }
+
+    /**
+     * Pourcentage demandé (« 60 % », « à fond »), ou null si la phrase n'en
+     * donne aucun. Un pourcentage hors 0..100 est refusé (il partirait sinon
+     * vers une valeur bornée en silence, ce qui tromperait l'utilisateur).
+     */
+    private fun percentOf(text: String): Int? {
+        PERCENT_RE.find(text)?.let { return it.groupValues[1].toIntOrNull()?.takeIf { p -> p in 0..100 } }
+        if (MAX_WORD_RE.containsMatchIn(text)) return 100
+        AFTER_AT_RE.find(text)?.let { return it.groupValues[1].toIntOrNull()?.takeIf { p -> p in 0..100 } }
+        return null
+    }
+
+    /** Nombre de crans demandés (« baisse de 3 crans ») : 1 par défaut. */
+    private fun clicksOf(lower: String): Int =
+        CLICKS_RE.find(lower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 10) ?: 1
 
     /**
      * Heure d'une alarme explicite (« mets une alarme à 7h30 », « wake me
@@ -563,6 +760,62 @@ object LocalIntentEngine {
 
     private fun stripEnd(text: String): String = text.trim().trimEnd('.', '?', '!').trim()
 
+    /**
+     * Extrait les applications d'une demande d'écran partagé :
+     * « mets WhatsApp et Chrome en écran partagé » → (« WhatsApp », « Chrome ») ;
+     * « écran partagé avec WhatsApp » → (« WhatsApp », null).
+     *
+     * Aucune invention : les noms sont rendus tels quels, la résolution
+     * (PackageManager) et les messages d'erreur appartiennent à l'exécuteur.
+     */
+    internal fun splitTargets(raw: String): Pair<String, String?> {
+        var text = raw
+        // Verbe d'ouverture en tête.
+        text = text.replace(Regex("""(?i)^\s*(?:mets|met|affiche|ouvre|lance|passe|afficher|mettre)\s+"""), " ")
+        // « en écran partagé » marque la fin de la liste des applications.
+        text = text.replace(
+            Regex("""(?i)\b(?:en|sur|dans)\s+(?:écran partagé|ecran partage|écran divisé|split[- ]?screen)\b"""),
+            "|",
+        )
+        // Forme inversée : « écran partagé avec WhatsApp ».
+        text = text.replace(
+            Regex("""(?i)^\s*(?:écran partagé|ecran partage|split[- ]?screen|multi[- ]?fenêtrage)\s*(?:avec|et)?\s*"""),
+            " ",
+        )
+        text = text.replace(Regex("""(?i)\b(?:avec|et|puis)\b"""), "|")
+        text = text.replace(
+            Regex("""(?i)\b(?:écran partagé|ecran partage|écran divisé|split[- ]?screen|multi[- ]?fenêtrage)\b"""),
+            " ",
+        )
+        val parts = text.split('|')
+            .map { it.trim().trim('.', ',', '?', '!', ':', ';', ' ') }
+            .filter { it.isNotEmpty() }
+        return when {
+            parts.isEmpty() -> "" to null
+            parts.size == 1 -> parts[0] to null
+            else -> parts[0] to parts[1]
+        }
+    }
+
+    /**
+     * Extrait l'application d'une demande de fenêtre flottante :
+     * « ouvre WhatsApp en fenêtre flottante » → « WhatsApp ».
+     */
+    internal fun floatingTarget(raw: String): String {
+        var text = raw
+        text = text.replace(Regex("""(?i)^\s*(?:mets|met|affiche|ouvre|lance|passe|afficher|mettre)\s+"""), " ")
+        text = text.replace(
+            Regex("""(?i)\b(?:en|dans|sur)\s+(?:fenêtre flottante|fenetre flottante|flottante|freeform|mini[- ]?fenêtre|petit)\b"""),
+            " ",
+        )
+        text = text.replace(
+            Regex("""(?i)\b(?:fenêtre flottante|fenetre flottante|en flottant|flottante|freeform|mini[- ]?fenêtre)\b"""),
+            " ",
+        )
+        text = text.replace(Regex("""(?i)^\s*(?:en|dans|avec)\s+"""), " ")
+        return stripEnd(text).trim()
+    }
+
     // --- Point d'entrée ---------------------------------------------------------
 
     fun match(raw: String, locale: Locale): LocalIntent? {
@@ -577,10 +830,56 @@ object LocalIntentEngine {
             return LocalIntent.Reply(if (fr) "Avec plaisir." else "Anytime.")
         }
 
+        // Salutation : traitée EN PREMIER, avant tout autre intent. Un simple
+        // « salut » ne doit jamais partir au cloud (et encore moins déclencher
+        // un message sur l'agenda ou sur une clé manquante). Si une commande
+        // suit la salutation (« salut, ouvre WhatsApp »), elle est exécutée.
+        val greet = GREET_PREFIX_RE.find(text) ?: GREET_RE.find(text)
+        if (greet != null) {
+            val body = text.removeRange(greet.range)
+                .trim()
+                .trim(',', '!', '.', '?', ';', ':', '-', '–', '—')
+                .trim()
+            if (body.isEmpty() || SMALL_TALK_RE.matches(body)) {
+                return LocalIntent.Reply(if (fr) "Salut ! Je t'écoute." else "Hi! I'm listening.")
+            }
+            // Le reste de la phrase est une vraie demande : on l'analyse
+            // sans la salutation (et sans jamais perdre le message original).
+            match(body, locale)?.let { return it }
+        }
+
+        if (SMALL_TALK_RE.matches(text)) {
+            return LocalIntent.Reply(
+                if (fr) "Ça va bien, merci. Je t'écoute." else "I'm doing well, thanks. I'm listening.",
+            )
+        }
+
         // Agent autonome : prioritaire (un plan peut contenir « ouvre… »).
         AGENT_RE.find(text)?.let { m ->
             val goal = stripEnd(m.groupValues[1])
             if (goal.isNotEmpty()) return LocalIntent.AgentRun(goal)
+        }
+
+        // Guidage multi-étapes implicite : « entre dans ça, clique là, fais
+        // ça ». Deux verbes d'action ou plus dans la même phrase = une mission
+        // pour l'agent, qui enchaîne les étapes via le service d'accessibilité.
+        // Sans cette reconnaissance, la demande partait au cloud, qui
+        // répondait qu'il n'en avait pas la capacité.
+        if (text.length <= 200 && STEP_VERB.findAll(text).take(2).count() >= 2) {
+            return LocalIntent.AgentRun(stripEnd(text))
+        }
+
+        // Contrôle réel du téléphone : vérifié AVANT le média et les réglages,
+        // sinon « monte le volume » serait pris pour « pause » ou pour
+        // l'ouverture du panneau son.
+        deviceControlOf(text)?.let { return it }
+
+        // Partie 6 — catalogue des nouvelles commandes. Placé avant la
+        // recherche web et l'ouverture d'app pour que « cherche le fichier
+        // facture », « lance la routine du matin » ou « lis mes notifications »
+        // ne soient pas détournés vers un autre intent.
+        com.nexus.assistant.core.tools.QuickCommandEngine.match(text)?.let {
+            return LocalIntent.Quick(it)
         }
 
         // Contrôle média (ordre : suivant/précédent avant pause/play).
@@ -594,6 +893,30 @@ object LocalIntentEngine {
         if (DATE_RE.containsMatchIn(text) && text.length < 56) {
             val day = formatDate(nowLocale)
             return LocalIntent.Reply(if (fr) "Nous sommes le $day." else "Today is $day.")
+        }
+
+        // Messages d'une application (SMS / WhatsApp / Gmail) : lecture puis
+        // réponses PROPOSÉES, jamais envoyées d'office. Placé avant l'agenda et
+        // les rappels : « lis mes messages d'aujourd'hui » n'est ni un rendez-vous
+        // ni une alarme.
+        if (MESSAGES_RE.containsMatchIn(text)) {
+            messagesChannelOf(text)?.let { channel ->
+                return LocalIntent.Messages(channel, text)
+            }
+        }
+
+        // Agenda : lecture réelle du calendrier (CalendarContract). Placée
+        // avant les alarmes et les rappels : « qu'est-ce que j'ai demain » est
+        // une question, pas une programmation.
+        // « j'ai quoi demain », « mon programme », « ma journée de demain » :
+        // ces formulations courantes sont lues sur le VRAI calendrier. Sans
+        // elles, la question partait à l'IA, qui répondait « je n'ai pas accès
+        // à ton agenda » — et répétait cette phrase à chaque tour.
+        if (AGENDA_RE.containsMatchIn(text) &&
+            !TIMER_HINT.containsMatchIn(text) &&
+            !EVENT_CREATION_HINT.containsMatchIn(text)
+        ) {
+            return LocalIntent.Agenda(text)
         }
 
         // Alarme système (heure absolue) : vérifiée avant les rappels, sinon
@@ -817,6 +1140,18 @@ object LocalIntentEngine {
                 if (fr) "À qui dois-je écrire ? Dis-moi un nom ou un numéro."
                 else "Who should I text? Tell me a name or a number.",
             )
+        }
+
+        // Multi-fenêtrage : avant OPEN_RE, sinon « mets WhatsApp en écran
+        // partagé » serait pris pour un simple lancement d'application, et la
+        // demande de volet serait silencieusement perdue.
+        if (SPLIT_HINT.containsMatchIn(text) && text.length < 90) {
+            val (first, second) = splitTargets(text)
+            if (first.isNotEmpty()) return LocalIntent.SplitScreen(first, second)
+        }
+        if (FLOAT_HINT.containsMatchIn(text) && text.length < 90) {
+            val target = floatingTarget(text)
+            if (target.isNotEmpty()) return LocalIntent.FloatingWindow(target)
         }
 
         // Réglages système : avant OPEN_RE, sinon « paramètres Wi-Fi » serait

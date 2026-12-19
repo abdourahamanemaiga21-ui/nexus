@@ -1,6 +1,7 @@
 package com.nexus.assistant.ui.vocal
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -9,11 +10,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -22,20 +24,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.assistant.ui.modern.NexusDesign
 
 /**
  * Barre du haut de l'écran vocal : « Nexus » en gras à gauche, texte d'état de
- * connexion + pastille (rouge/orange/vert), et trois icônes à droite
- * (réglages, rafraîchir la connexion, caméra).
+ * connexion + pastille (rouge/orange/vert), et deux icônes à droite
+ * (rafraîchir la connexion, caméra). Les réglages sont dans la barre du bas.
  */
 @Composable
 fun VocalTopBar(
     connectionLevel: ConnectionLevel,
     connectionText: String,
-    onSettings: () -> Unit,
     onRefreshConnection: () -> Unit,
     onCamera: () -> Unit,
 ) {
@@ -53,22 +55,37 @@ fun VocalTopBar(
     ) {
         Text(
             "Nexus",
-            fontSize = 24.sp,
+            fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             color = NexusDesign.Fg,
         )
-        Spacer(Modifier.width(12.dp))
-        Text(connectionText, fontSize = 12.sp, color = NexusDesign.Fog)
-        Spacer(Modifier.width(6.dp))
-        Box(
+        Spacer(Modifier.width(10.dp))
+        // Pastille compacte : point + libellé court, jamais une phrase. Elle
+        // se rétrécit (ellipse) au lieu de pousser les icônes hors de l'écran.
+        Row(
             modifier = Modifier
-                .size(9.dp)
-                .background(dot, CircleShape),
-        )
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = onSettings) {
-            Icon(Icons.Filled.Settings, contentDescription = "Réglages", tint = NexusDesign.Fog)
+                .weight(1f, fill = false)
+                .widthIn(max = 168.dp)
+                .background(NexusDesign.CardDeep, RoundedCornerShape(20.dp))
+                .border(1.dp, NexusDesign.HairlineStrong, RoundedCornerShape(20.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(dot, CircleShape),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                connectionText,
+                fontSize = 11.sp,
+                color = NexusDesign.Fog,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        Spacer(Modifier.weight(1f))
         IconButton(onClick = onRefreshConnection) {
             Icon(Icons.Filled.Refresh, contentDescription = "Rafraîchir la connexion", tint = NexusDesign.Fog)
         }

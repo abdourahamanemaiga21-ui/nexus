@@ -51,6 +51,14 @@ enum class AIError(val isFallbackCandidate: Boolean, val userMessage: String) {
     /** Délai dépassé. */
     TIMEOUT(true, "L'IA a mis trop de temps à répondre. Réessaie."),
 
+    /**
+     * Connexion interrompue alors que le téléphone est en ligne (le service
+     * n'a pas répondu, ou la liaison a lâché). Distinct de [NO_NETWORK] :
+     * c'est exactement ce qui affichait « IA hors ligne » à tort. Nexus a
+     * d'abord réessayé (voir [AiRetry]) avant d'en arriver là.
+     */
+    CONNECTION_FAILED(true, "Le service IA n'a pas répondu. J'ai réessayé ; retente dans un instant."),
+
     /** Erreur HTTP typée (4xx/5xx) sans détail de corps. */
     HTTP(true, "Le service IA a répondu par une erreur. Réessaie dans un instant."),
 

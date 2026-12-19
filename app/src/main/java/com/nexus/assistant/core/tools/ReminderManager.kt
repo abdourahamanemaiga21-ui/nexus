@@ -20,11 +20,15 @@ class ReminderManager(
     private val scheduler: ReminderScheduler? = null,
     private val clock: Clock = Clock { System.currentTimeMillis() },
     private val zone: ZoneId = ZoneId.systemDefault(),
+    /** Horloge native : alarme réelle programmée dans l'app Horloge. */
+    private val nativeClock: NativeClockGateway? = null,
+    /** Agenda : utilisé pour les rappels que l'Horloge ne sait pas viser (>24 h). */
+    private val calendar: CalendarStore? = null,
 ) : NexusTool {
 
     override val name: String = "ReminderManager"
     override val supportedIntents: Set<NexusIntent> = setOf(NexusIntent.REMINDER)
-    override val isAvailable: Boolean get() = scheduler != null
+    override val isAvailable: Boolean get() = scheduler != null || nativeClock != null || calendar != null
 
     private var nextId: Int = 1
 
@@ -71,13 +75,88 @@ class ReminderManager(
                         "cette date est déjà passée. Choisis un moment à venir.",
                     )
                 }
-                val body = "Rappel : $task"
-                val result = sched.schedule(nextId++, parsed.epochMillis, "Nexus", body)
-                if (result is ToolResult.Success) {
-                    ToolResult.Success("C'est noté : $task — ${parsed.described}.")
-                } else {
-                    result
+                // Rappel réel : alarme Horloge (≤ 24 h), sinon événement de
+                // calendrier avec rappel Android, sinon notification locale.
+                val plan = ReminderPlanner.plan(parsed.epochMillis, task, clock.nowMillis(), zone)
+                val programmed = program(plan, sched)
+                return when {
+                    programmed is ToolResult.Success -> ToolResult.Success(
+                        ReminderPlanner.announce(plan, parsed.described),
+                    )
+                    // Un refus net (permission, agenda absent) est dit tel quel :
+                    // pas de repli silencieux qui changerait le sens du rappel.
+                    programmed is ToolResult.PermissionRequired -> programmed
+                    else -> replan(plan, sched, parsed.epochMillis, task)
                 }
+            }
+        }
+    }
+
+    /**
+     * Programme le plan choisi. Le repli suivant n'est tenté que si la
+     * capacité visée est réellement indisponible (jamais si elle refuse).
+     */
+    private fun program(plan: ReminderPlanner.Plan, sched: ReminderScheduler): ToolResult =
+        when (plan) {
+            is ReminderPlanner.Plan.ClockAlarm -> nativeClock?.setAlarm(
+                plan.hour,
+                plan.minute,
+                plan.label,
+            ) ?: ToolResult.Unavailable("Aucune application Horloge disponible.")
+            is ReminderPlanner.Plan.CalendarEvent -> {
+                val store = calendar
+                if (store == null || !store.canWrite()) {
+                    ToolResult.Unavailable("Aucun agenda inscriptible disponible.")
+                } else {
+                    store.create(
+                        plan.startMillis,
+                        plan.endMillis,
+                        plan.title,
+                        description = "Rappel demandé à Nexus.",
+                        reminderMinutes = 0,
+                    )
+                }
+            }
+            is ReminderPlanner.Plan.AppNotification ->
+                sched.schedule(nextId++, plan.atMillis, plan.title, plan.body)
+        }
+
+    /**
+     * Repli honnête quand la capacité native manque (pas de sortie Horloge,
+     * pas d'agenda) : notification locale de Nexus à l'heure demandée.
+     */
+    private fun replan(
+        plan: ReminderPlanner.Plan,
+        sched: ReminderScheduler,
+        targetMillis: Long,
+        task: String,
+    ): ToolResult = when (plan) {
+        is ReminderPlanner.Plan.ClockAlarm -> {
+            // Horloge absente : pour un rappel court, une alarme système Nexus
+            // reste exacte à la minute — mieux qu'un rappel perdu.
+            val result = sched.schedule(nextId++, targetMillis, "Nexus", "Rappel : $task")
+            if (result is ToolResult.Success) {
+                ToolResult.Success(
+                    "C'est noté : $task. Pas d'application Horloge sur ce téléphone : c'est Nexus " +
+                        "qui te préviendra, avec sa propre notification.",
+                )
+            } else {
+                result
+            }
+        }
+        // Reste : notification locale explicite, annoncée comme telle.
+        is ReminderPlanner.Plan.CalendarEvent -> replan(
+            ReminderPlanner.Plan.AppNotification(targetMillis, "Nexus", "Rappel : $task"),
+            sched,
+            targetMillis,
+            task,
+        )
+        is ReminderPlanner.Plan.AppNotification -> {
+            val result = sched.schedule(nextId++, plan.atMillis, plan.title, plan.body)
+            if (result is ToolResult.Success) {
+                ToolResult.Success(ReminderPlanner.announce(plan, "à l'heure demandée"))
+            } else {
+                result
             }
         }
     }

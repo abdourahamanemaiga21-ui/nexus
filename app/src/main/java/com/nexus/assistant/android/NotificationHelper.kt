@@ -30,6 +30,8 @@ object NotificationHelper {
     const val CHANNEL_AGENT = "nexus_agent"
     const val CHANNEL_SERVICE = "nexus_service"
     const val CHANNEL_CONFIRM = "nexus_confirm"
+    /** Mode appel continu : le micro est ouvert, la notification le dit. */
+    const val CHANNEL_CALL = "nexus_call"
 
     const val ID_SERVICE = 1
     const val ID_TIMER_BASE = 100
@@ -43,6 +45,7 @@ object NotificationHelper {
             NotificationChannel(CHANNEL_AGENT, "Agent Nexus", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(CHANNEL_CONFIRM, "Confirmations Nexus", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(CHANNEL_SERVICE, "Assistant actif", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL_CALL, "Conversation vocale", NotificationManager.IMPORTANCE_LOW),
         )
         channels.forEach { manager.createNotificationChannel(it) }
     }
@@ -97,6 +100,42 @@ object NotificationHelper {
             .setOngoing(true)
             .build()
     }
+
+    /**
+     * Notification du mode appel continu : persistante, elle explique que le
+     * micro reste ouvert (donc pourquoi l'appareil consomme) et offre le seul
+     * geste qui arrête la conversation.
+     */
+    fun callNotification(context: Context): Notification =
+        NotificationCompat.Builder(context, CHANNEL_CALL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Nexus écoute en continu")
+            .setContentText("Conversation en mode appel : dis « stop » ou touche Terminer pour arrêter.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "Le micro reste ouvert pendant que Nexus parle, pour que tu puisses " +
+                        "l'interrompre. Dis « stop » ou touche Terminer pour arrêter la conversation.",
+                ),
+            )
+            .setContentIntent(contentIntent(context))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(
+                0,
+                "Terminer",
+                callStopIntent(context),
+            )
+            .build()
+
+    /** Intent « Terminer » : revient au service appel, qui arrête la session. */
+    private fun callStopIntent(context: Context): PendingIntent = PendingIntent.getService(
+        context,
+        2,
+        android.content.Intent(context, com.nexus.assistant.voice.VoiceCallService::class.java)
+            .setAction(com.nexus.assistant.voice.VoiceCallService.ACTION_STOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     fun notifyTimerDone(context: Context, label: String) {
         if (!canPost(context)) return

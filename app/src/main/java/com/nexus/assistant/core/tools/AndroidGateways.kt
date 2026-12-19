@@ -89,6 +89,98 @@ interface BrowserLauncher {
     fun openUrl(url: String): ToolResult
 }
 
+/**
+ * Multi-fenêtrage : écran partagé (deux apps côte à côte) et fenêtres
+ * flottantes. Toutes les méthodes sont honnêtes : quand la surcouche Android
+ * ne propose pas la fonction (fréquent en freeform sur MIUI), le résultat le
+ * dit — aucune fenêtre n'est prétendue ouverte sans l'être.
+ */
+interface MultiWindowGateway {
+
+    /** true si l'appareil accepte l'écran partagé (Android 7+ et non désactivé). */
+    fun supportsSplitScreen(): Boolean
+
+    /** true si l'appareil accepte les fenêtres flottantes (freeform). */
+    fun supportsFreeform(): Boolean
+
+    /** Ouvre [packageName] dans un compartiment d'écran partagé. */
+    fun openSplit(packageName: String): ToolResult
+
+    /**
+     * Ouvre [first] puis [second] côte à côte. Quand le système refuse le
+     * second volet, le résultat le dit au lieu de le laisser croire.
+     */
+    fun openSplitPair(first: String, second: String): ToolResult
+
+    /** Ouvre [packageName] en fenêtre flottante (petite fenêtre déplacable). */
+    fun openFloating(packageName: String): ToolResult
+}
+
+/**
+ * Horloge native de l'appareil : alarmes et minuteurs sont programmés DANS
+ * l'application Horloge via [android.provider.AlarmClock.ACTION_SET_ALARM] et
+ * [android.provider.AlarmClock.ACTION_SET_TIMER]. Conséquence voulue : la
+ * sonnerie est celle du téléphone (vraie alarme, vrai minuteur), elle continue
+ * si Nexus est tué, et elle est visible/modifiable dans Horloge.
+ *
+ * Nexus ne prétend jamais avoir programmé ce qu'il n'a pas programmé : chaque
+ * méthode retourne [ToolResult.Unavailable] quand aucun écran d'horloge ne
+ * répond à l'intent.
+ */
+interface NativeClockGateway {
+
+    /** Alarme à HH:MM (occurrence la plus proche), libellé affiché dans Horloge. */
+    fun setAlarm(hour: Int, minute: Int, label: String?): ToolResult
+
+    /** Minuteur natif de [seconds] secondes (compte à rebours de l'Horloge). */
+    fun setTimer(seconds: Long, label: String?): ToolResult
+}
+
+/** Un événement lu dans le calendrier de l'appareil (CalendarContract). */
+data class CalendarEntry(
+    val title: String,
+    val startMillis: Long,
+    val endMillis: Long,
+    val location: String? = null,
+    val calendarName: String? = null,
+)
+
+/**
+ * Lecture et écriture réelles du calendrier Android (CalendarContract), sans
+ * passer par un formulaire : Nexus lit les événements et crée directement les
+ * siens. L'écriture exige WRITE_CALENDAR ; sans la permission, la passerelle
+ * le dit ([ToolResult.PermissionRequired]) au lieu d'échouer en silence.
+ */
+interface CalendarStore {
+
+    /** Résultat d'une lecture d'agenda. */
+    sealed interface Read {
+        data class Ok(val entries: List<CalendarEntry>) : Read
+        data object PermissionMissing : Read
+        data class Unavailable(val reason: String) : Read
+        data class Error(val message: String) : Read
+    }
+
+    /** true si au moins un agenda inscriptible existe sur l'appareil. */
+    fun canWrite(): Boolean
+
+    /** Événements entre [fromMillis] et [toMillis] (bornes incluses), triés par début. */
+    fun read(fromMillis: Long, toMillis: Long, limit: Int = 50): Read
+
+    /**
+     * Crée réellement l'événement. [reminderMinutes] ajoute une notification
+     * Android [reminderMinutes] minutes avant le début (0 = à l'heure).
+     */
+    fun create(
+        startMillis: Long,
+        endMillis: Long,
+        title: String,
+        description: String? = null,
+        location: String? = null,
+        reminderMinutes: Int? = null,
+    ): ToolResult
+}
+
 /** Programmation locale d'un rappel (AlarmManager côté Android). */
 interface ReminderScheduler {
     /**

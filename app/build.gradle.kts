@@ -13,8 +13,13 @@ android {
         applicationId = "com.nexus.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Incrémenté à chaque correctif livré : un APK de même version que
+        // celle déjà installée est refusé par l'installateur MIUI (« app not
+        // installed » alors que l'APK est valide).
+        versionCode = 8
+        versionName = "0.1.7"
+        // Tests instrumentés : navigation et rendu Compose sur un appareil.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -54,7 +59,19 @@ dependencies {
     // Sérialisation JSON de la couche IA (léger, pas de client HTTP lourd).
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
+    // Lecture locale des QR codes et codes-barres : Java pur, hors ligne,
+    // aucun service Google (le décodage ne quitte jamais le téléphone).
+    implementation("com.google.zxing:core:3.5.3")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test:2.0.21")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+
+    // Tests instrumentés (appareil réel ou émulateur) : ui-test-junit4 pour
+    // Compose, runner AndroidX pour lancer l'APK de test.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

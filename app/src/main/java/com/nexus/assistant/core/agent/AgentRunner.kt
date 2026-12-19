@@ -20,9 +20,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 class AgentRunner(
     private val tools: Map<String, AgentTool>,
     private val policy: SecurityPolicy = SecurityPolicy(),
-    /** Porte de confirmation : la UI affiche l'action et répond oui/non. */
-    private val confirm: suspend (description: String) -> Boolean,
+    /**
+     * Porte de confirmation : la UI affiche l'action et répond oui/non.
+     *
+     * L'outil est transmis avec sa description : l'appelant peut ainsi
+     * reconnaître la catégorie (appels, messages, pilotage de l'écran…) déjà
+     * autorisée une fois, et ne plus interrompre l'utilisateur à chaque geste
+     * d'un guidage vocal multi-étapes.
+     */
+    private val confirm: suspend (PendingStep) -> Boolean,
 ) {
+
+    /** Étape soumise à confirmation : quel outil, et comment le dire. */
+    data class PendingStep(val tool: String, val description: String)
 
     /** Un outil exécutable, identifié par son nom (vocabulaire du prompt). */
     fun interface AgentTool {
@@ -81,7 +91,8 @@ class AgentRunner(
                     message = decision.reason,
                 )
 
-                decision.level == RiskLevel.CONFIRM && !confirm(actionLabel(toolName, step.arg)) -> pending.copy(
+                decision.level == RiskLevel.CONFIRM &&
+                    !confirm(PendingStep(toolName, actionLabel(toolName, step.arg))) -> pending.copy(
                     skipped = true,
                     message = "Action annulée par l'utilisateur.",
                 )
@@ -125,7 +136,9 @@ class AgentRunner(
             "email" -> "Préparer un e-mail à $target"
             "calendar" -> "Ajouter l'événement « $target » au calendrier"
             "tap" -> "Toucher « $target » à l'écran"
-            "scroll", "back", "home" -> "Interagir avec l'écran ($tool)"
+            "scroll", "back", "home", "recents" -> "Interagir avec l'écran ($tool)"
+            "split_screen" -> "Afficher deux applications côte à côte ($target)"
+            "floating_app" -> "Ouvrir $target en fenêtre flottante"
             "install", "uninstall" -> "Installer / désinstaller : $target"
             else -> "Exécuter « $tool » : $target"
         }

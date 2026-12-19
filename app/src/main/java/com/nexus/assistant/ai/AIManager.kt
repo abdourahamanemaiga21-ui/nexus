@@ -46,11 +46,11 @@ class AIManager(
     private val primary: AIProvider,
     private val fallbacks: List<AIProvider> = emptyList(),
     /** Budget maximum d'un appel à UN fournisseur. */
-    private val timeoutMillis: Long = 12_000,
+    private val timeoutMillis: Long = 20_000,
     /** Au-delà de ce délai sans réponse, le fournisseur suivant démarre. */
     private val hedgeDelayMillis: Long = 4_000,
     /** Plafond absolu d'un tour complet, tous fournisseurs confondus. */
-    private val totalBudgetMillis: Long = 25_000,
+    private val totalBudgetMillis: Long = 35_000,
 ) : AIOrchestrator {
 
     /** Fournisseurs candidats, dans l'ordre : primaire puis fallbacks disponibles. */

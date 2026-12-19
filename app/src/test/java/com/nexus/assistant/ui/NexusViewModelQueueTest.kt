@@ -177,6 +177,60 @@ class NexusViewModelQueueTest {
     }
 
     @Test
+    fun `une panne ia est reessayee toute seule sans changement de reseau`() {
+        // Le cas qui faisait croire à une déconnexion : le fournisseur a
+        // hoqueté alors que le réseau n'a jamais bougé (il reste ONLINE).
+        // Le message gardé doit repartir de lui-même, pas attendre une
+        // transition réseau qui n'arrivera jamais.
+        val network = FakeNetwork(ConnectionStatus.ONLINE)
+        val ai = FlakyAI()
+        val vm = NexusViewModel(
+            ai = ai,
+            store = NexusStore(InMemoryKeyValueStore()),
+            networkSource = network,
+            aiConfigured = { true },
+        )
+        step() // démarre le collecteur réseau
+
+        vm.send("Explique la photosynthese")
+        step()
+        assertEquals(1, ai.calls)
+        assertEquals(1, vm.ui.value.pending)
+
+        // Aucun changement d'état réseau : on avance seulement le temps.
+        dispatcher.scheduler.advanceTimeBy(4_100)
+        step()
+        step()
+
+        assertEquals(2, ai.calls, "le message gardé doit être retenté automatiquement")
+        assertEquals(0, vm.ui.value.pending)
+        assertEquals(AiHealth.OK, vm.aiHealth.value)
+    }
+
+    @Test
+    fun `une panne ia avec bonne connexion ne pretend pas que le reseau est coupe`() {
+        val network = FakeNetwork(ConnectionStatus.ONLINE)
+        val vm = NexusViewModel(
+            ai = FlakyAI(),
+            store = NexusStore(InMemoryKeyValueStore()),
+            networkSource = network,
+            aiConfigured = { true },
+        )
+        step()
+
+        vm.send("Explique la photosynthese")
+        step()
+
+        val notice = vm.ui.value.messages.last().text
+        assertTrue(notice.contains("gardé"), "le message doit rester, pas disparaître : $notice")
+        assertTrue(notice.contains("connexion fonctionne"), "la cause réelle doit être dite : $notice")
+        assertFalse(
+            notice.contains("interrompue") || notice.contains("Pas de réseau"),
+            "aucune coupure annoncée quand le réseau est bon : $notice",
+        )
+    }
+
+    @Test
     fun `stop vide la file et remet Nexus au repos`() {
         val ai = GatedAI()
         val vm = viewModel(ai)

@@ -310,14 +310,23 @@ class AiEngineRegistry(
         const val CEREBRAS = "cerebras"
         const val ANTHROPIC = "anthropic"
 
-        /** Délai par fournisseur avant de considérer qu'il ne répondra pas. */
-        const val TIMEOUT_MILLIS = 12_000L
+        /**
+         * Délai par fournisseur avant de considérer qu'il ne répondra pas.
+         *
+         * 12 s suffisaient pour un « ping » mais pas pour une vraie réponse :
+         * le prompt Nexus est long (profil, mémoire, contexte écran), et une
+         * génération complète sur un modèle gratuit dépasse souvent ce délai.
+         * Le tour était alors coupé et annoncé comme une panne de connexion
+         * alors que le service était simplement en train de répondre. 20 s
+         * laisse la place à une réponse réelle sans faire patienter sans fin.
+         */
+        const val TIMEOUT_MILLIS = 20_000L
 
         /** Au-delà de ce délai sans réponse, le fournisseur suivant démarre. */
         const val HEDGE_DELAY_MILLIS = 4_000L
 
         /** Plafond absolu d'un tour, pour ne jamais faire patienter sans fin. */
-        const val TOTAL_BUDGET_MILLIS = 25_000L
+        const val TOTAL_BUDGET_MILLIS = 35_000L
     }
 }
 

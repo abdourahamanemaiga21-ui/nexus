@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Chemins partagés avec l'application appareil photo, et eux seuls.
+
+    La photo est écrite dans cache/nexus_photos, puis supprimée dès qu'elle est
+    encodée (ou si la capture est annulée). Rien d'autre du stockage privé de
+    Nexus n'est exposé.
+-->
+<paths>
+    <cache-path
+        name="nexus_photos"
+        path="nexus_photos/" />
+</paths>

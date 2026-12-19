@@ -43,6 +43,23 @@ class PermissionMessagesTest {
     }
 
     @Test
+    fun `calendrier - explication, bouton et refus parlent de l'agenda`() {
+        listOf(PermissionMessages.READ_CALENDAR, PermissionMessages.WRITE_CALENDAR).forEach { p ->
+            val explain = PermissionMessages.explain(p, fr = true)
+            assertTrue(explain.contains("agenda"), explain)
+            assertTrue(explain.contains("restent sur l'appareil"), explain)
+            assertEquals("Autoriser l'agenda", PermissionMessages.allowLabel(p, fr = true))
+            val denied = PermissionMessages.denied(p, fr = true)
+            assertTrue(denied.contains("calendrier"), denied)
+            assertTrue(denied.contains("Réglages"), denied)
+        }
+        assertEquals(
+            "Allow calendar",
+            PermissionMessages.allowLabel(PermissionMessages.READ_CALENDAR, fr = false),
+        )
+    }
+
+    @Test
     fun `accord - la suite est dite honnetement`() {
         assertTrue(PermissionMessages.granted(fr = true).contains("autorisé"))
         assertTrue(PermissionMessages.granted(fr = false).contains("Allowed"))
